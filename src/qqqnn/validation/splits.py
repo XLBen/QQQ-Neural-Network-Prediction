@@ -66,3 +66,19 @@ def live_fold(Y: pd.DataFrame, pred_anchor: pd.Timestamp, cfg: dict) -> Fold:
 def assert_no_holdout(index: pd.DatetimeIndex, cfg: dict) -> None:
     if (index >= pd.Timestamp(cfg["validation"]["holdout_start"])).any():
         raise HoldoutLockedError("评估集触碰了锁定的保留集；如确需评估，请加 --unlock-holdout 并登记 DECISIONS.md")
+
+
+def weekly_walk_forward(Y: pd.DataFrame, cfg: dict, start: str, end: str) -> list[Fold]:
+    """逐周前推：每个测试周 t 一折，训练/验证用 t 收盘时已知的全部标签（与每周按钮的正式训练一致）。
+
+    只取 [start, end] 内、且标签窗口在保留集之前结束的周。
+    """
+    v = cfg["validation"]
+    holdout = pd.Timestamp(v["holdout_start"])
+    weeks = Y.index[(Y.index >= pd.Timestamp(start)) & (Y.index <= pd.Timestamp(end))]
+    weeks = weeks[Y.loc[weeks, "next_anchor"] < holdout]
+    folds = []
+    for t in weeks:
+        train, val = _train_val(Y["next_anchor"], t + pd.Timedelta(days=1), 0, v["inner_val_weeks"])
+        folds.append(Fold(str(t.date()), train, val, pd.DatetimeIndex([t])))
+    return folds

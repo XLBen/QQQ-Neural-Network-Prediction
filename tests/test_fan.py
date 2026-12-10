@@ -65,3 +65,33 @@ def test_scenarios_split_paths_by_direction(p_up):
     m = sc[sc["main"]]
     assert m["final_q25"] <= m["final_median"] <= m["final_q75"]
     assert sc["weak"] == (abs(sc["up"]["prob"] - 0.5) < simulate.WEAK_STRENGTH)
+
+
+def test_video_renders_frames(tmp_path):
+    """训练回放视频：用合成快照渲染几帧，检查分辨率与帧数（没有 ffmpeg 时跳过）。"""
+    import json
+    import shutil
+    import subprocess
+
+    from qqqnn.pipeline import save_snapshots
+    from qqqnn.viz import video
+
+    if shutil.which("ffmpeg") is None and not __import__("pathlib").Path("/opt/homebrew/bin/ffmpeg").exists():
+        pytest.skip("没有 ffmpeg")
+    rng = np.random.default_rng(0)
+    weeks = pd.date_range("2013-01-04", periods=4, freq="W-FRI")
+    snaps = [{"W": [rng.normal(size=(6, 5)), rng.normal(size=(3, 6))], "b": [np.zeros(6), np.zeros(3)],
+              "input_gate": rng.random(5), "gamma": [rng.random(6)], "mask": [np.r_[np.ones(4), 0, 0]],
+              "acts": [rng.normal(size=5), rng.random(6), rng.normal(size=3)]} for _ in weeks]
+    save_snapshots(tmp_path / "snapshots.npz", snaps, weeks, ["own_ret_1w", "vix_log", "a", "b", "c"])
+    S0 = 100 + np.arange(4.0)
+    pd.DataFrame({"S0": S0, "next_anchor": weeks + pd.Timedelta(days=7), "p_up": 0.55, "p_crash": 0.1, "vol": 0.02,
+                  "kappa": 1.0, "median_price": S0, "target_price": S0 + 1, "lo_price": S0 - 3, "hi_price": S0 + 3,
+                  "main": "up", "main_prob": 0.55, "actual_close": S0 + 0.5, "actual_ret": 0.005, "hit": True,
+                  "in_band": True}, index=weeks).to_parquet(tmp_path / "weekly_track.parquet")
+    out = video.render(tmp_path, tmp_path / "t.mp4", "9x16", frames_per_week=2, fps=10)
+    info = json.loads(subprocess.run([video.ffmpeg_path().replace("ffmpeg", "ffprobe"), "-v", "error", "-show_entries",
+                                      "stream=width,height,nb_frames", "-of", "json", str(out)],
+                                     capture_output=True, text=True).stdout)["streams"][0]
+    assert (info["width"], info["height"]) == (1080, 1920)
+    assert int(info["nb_frames"]) == 10 + 4 * 2 + 30  # 片头 1 秒 + 每周 2 帧 + 片尾 3 秒

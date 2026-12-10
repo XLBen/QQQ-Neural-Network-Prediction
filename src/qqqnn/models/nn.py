@@ -18,17 +18,81 @@ torch.set_num_threads(4)
 
 
 class MultiTaskNet(nn.Module):
-    def __init__(self, n_in: int, hidden: list[int], dropout: float):
-        super().__init__()
-        layers, d = [], n_in
-        for h in hidden:
-            layers += [nn.Linear(d, h), nn.ReLU(), nn.Dropout(dropout)]
-            d = h
-        self.body = nn.Sequential(*layers)
-        self.head = nn.Linear(d, 3)  # [up_logit, crash_logit, log_vol]
+    """可选两种「自动调节神经元占比」的机制（默认关闭）：
 
-    def forward(self, x):
-        return self.head(self.body(x))
+    - 输入闸门：每个特征乘以 g_i = sigmoid(a_i)，配合 L1 惩罚，训练会自动压低没用的特征
+    - 隐藏层缩放：每个隐藏神经元乘以可学习的 γ_j，配合 L1 惩罚；训练后 |γ| 很小的神经元被剪掉
+    """
+
+    def __init__(self, n_in: int, hidden: list[int], dropout: float,
+                 input_gate: bool = False, hidden_gate: bool = False):
+        super().__init__()
+        self.lins = nn.ModuleList()
+        d = n_in
+        for h in hidden:
+            self.lins.append(nn.Linear(d, h))
+            d = h
+        self.drop = nn.Dropout(dropout)
+        self.head = nn.Linear(d, 3)  # [up_logit, crash_logit, log_vol]
+        self.gate_logit = nn.Parameter(torch.full((n_in,), 2.0)) if input_gate else None  # 初始 g≈0.88
+        self.gammas = nn.ParameterList([nn.Parameter(torch.ones(h)) for h in hidden]) if hidden_gate else None
+        for i, h in enumerate(hidden):
+            self.register_buffer(f"mask{i}", torch.ones(h))  # 剪枝掩码
+
+    def input_gates(self) -> torch.Tensor | None:
+        return None if self.gate_logit is None else torch.sigmoid(self.gate_logit)
+
+    def masks(self) -> list[torch.Tensor]:
+        return [getattr(self, f"mask{i}") for i in range(len(self.lins))]
+
+    def penalty(self, l1_input: float, l1_hidden: float) -> torch.Tensor:
+        pen = torch.zeros(())
+        if self.gate_logit is not None:
+            pen = pen + l1_input * self.input_gates().mean()
+        if self.gammas is not None:
+            pen = pen + l1_hidden * torch.stack([g.abs().mean() for g in self.gammas]).mean()
+        return pen
+
+    def forward(self, x, return_acts: bool = False):
+        g = self.input_gates()
+        h = x * g if g is not None else x
+        acts = [h]
+        for i, lin in enumerate(self.lins):
+            h = torch.relu(lin(h))
+            if self.gammas is not None:
+                h = h * self.gammas[i]
+            h = h * self.masks()[i]
+            acts.append(h)
+            h = self.drop(h)
+        out = self.head(h)
+        return (out, acts) if return_acts else out
+
+    @torch.no_grad()
+    def prune(self, rel_threshold: float) -> list[int]:
+        """剪掉 |γ| < 阈值 × 本层最大 |γ| 的神经元；返回各隐藏层剩余的活跃神经元数。"""
+        if self.gammas is not None:
+            for i, gm in enumerate(self.gammas):
+                a = gm.abs()
+                getattr(self, f"mask{i}").copy_((a >= rel_threshold * a.max()).float())
+        return [int(m.sum()) for m in self.masks()]
+
+    @torch.no_grad()
+    def snapshot(self, x: torch.Tensor | None = None) -> dict:
+        """网络的全部参数（以及输入 x 的各层激活），供逐周追踪和训练视频使用。"""
+        snap = {
+            "W": [lin.weight.numpy().copy() for lin in self.lins] + [self.head.weight.numpy().copy()],
+            "b": [lin.bias.numpy().copy() for lin in self.lins] + [self.head.bias.numpy().copy()],
+            "input_gate": None if self.gate_logit is None else self.input_gates().numpy().copy(),
+            "gamma": None if self.gammas is None else [g.numpy().copy() for g in self.gammas],
+            "mask": [m.numpy().copy() for m in self.masks()],
+        }
+        if x is not None:
+            was = self.training
+            self.eval()
+            out, acts = self(x, return_acts=True)
+            self.train(was)
+            snap["acts"] = [a.numpy().mean(0) for a in acts] + [out.numpy().mean(0)]
+        return snap
 
 
 def _tensors(Z: np.ndarray, Y: pd.DataFrame):
@@ -50,6 +114,23 @@ class MLP(Model):
         l_vol = nn.functional.mse_loss(out[:, 2] + vol_mean, y[:, 2])
         return w["up"] * l_up + w["crash"] * l_crash + w["vol"] * l_vol, l_up
 
+    def _gates(self) -> dict:
+        return {"input": False, "hidden": False, **self.params.get("gates", {})}
+
+    def _make_net(self, n_in: int) -> tuple[MultiTaskNet, torch.optim.Optimizer]:
+        p, g = self.params, self._gates()
+        net = MultiTaskNet(n_in, p["hidden"], p["dropout"], g["input"], g["hidden"])
+        gate_params = [q for n, q in net.named_parameters() if n.startswith(("gate_logit", "gammas"))]
+        base = [q for n, q in net.named_parameters() if not n.startswith(("gate_logit", "gammas"))]
+        groups = [{"params": base, "weight_decay": p["weight_decay"]}]
+        if gate_params:  # 闸门参数不做权重衰减，用更大的学习率，否则早停前来不及分化
+            groups.append({"params": gate_params, "weight_decay": 0.0, "lr": g.get("lr", p["lr"] * 10)})
+        return net, torch.optim.AdamW(groups, lr=p["lr"])
+
+    def _penalty(self, net: MultiTaskNet) -> torch.Tensor:
+        g = self._gates()
+        return net.penalty(g.get("l1_input", 0.0), g.get("l1_hidden", 0.0))
+
     def fit(self, Xtr, Ytr, Xva, Yva, tracker, fold):
         p = self.params
         self.prep = Prep().fit(Xtr)
@@ -60,8 +141,7 @@ class MLP(Model):
         for seed in p["seeds"]:
             torch.manual_seed(seed)
             rng = np.random.default_rng(seed)
-            net = MultiTaskNet(xtr.shape[1], p["hidden"], p["dropout"])
-            opt = torch.optim.AdamW(net.parameters(), lr=p["lr"], weight_decay=p["weight_decay"])
+            net, opt = self._make_net(xtr.shape[1])
             best, best_state, best_epoch, wait = np.inf, None, 0, 0
             for epoch in range(p["max_epochs"]):
                 net.train()
@@ -70,6 +150,7 @@ class MLP(Model):
                 for i in range(0, len(order), p["batch_size"]):
                     b = order[i:i + p["batch_size"]]
                     loss, _ = self._loss(net(xtr[b]), ytr[b], self.vol_mean)
+                    loss = loss + self._penalty(net)
                     opt.zero_grad()
                     loss.backward()
                     opt.step()
@@ -88,10 +169,20 @@ class MLP(Model):
                     if wait >= p["patience"]:
                         break
             net.load_state_dict(best_state)
+            active = net.prune(self._gates().get("prune_threshold", 0.0))
             net.eval()
             self.nets.append(net)
             tracker.log(kind="seed_done", model="mlp", fold=fold, seed=seed,
-                        best_epoch=best_epoch, best_val_loss=best)
+                        best_epoch=best_epoch, best_val_loss=best, active=active)
+
+    def gate_summary(self) -> dict:
+        """各种子平均的输入闸门值、各隐藏层的活跃神经元数。"""
+        g = [n.input_gates() for n in self.nets]
+        return {
+            "input_gate": None if g[0] is None else torch.stack(g).mean(0).detach().numpy(),
+            "active": [float(np.mean([int(m.sum()) for m in [n.masks()[i] for n in self.nets]]))
+                       for i in range(len(self.nets[0].lins))],
+        }
 
     def predict(self, X):
         x = torch.tensor(self.prep.transform(X))
@@ -104,3 +195,13 @@ class MLP(Model):
             "p_up": p_up.mean(0), "p_crash": p_crash.mean(0),
             "vol": np.exp(log_vol.mean(0)), "p_up_std": p_up.std(0),
         }, index=X.index)
+
+
+@register("mlp_gated")
+class GatedMLP(MLP):
+    """同一个多任务 MLP，打开输入闸门与隐藏层剪枝（参数见 configs/model.yaml 的 mlp.gates）。"""
+
+    params_from = "mlp"
+
+    def __init__(self, cfg_params: dict):
+        super().__init__({**cfg_params, "gates": {**cfg_params.get("gates", {}), "input": True, "hidden": True}})

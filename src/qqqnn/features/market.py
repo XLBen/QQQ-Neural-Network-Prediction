@@ -133,3 +133,73 @@ def _(p):
 @feature("move_log", ["^MOVE"], "MOVE 美债波动率指数的对数")
 def _(p):
     return np.log(p["^MOVE"])
+
+
+# —— 量价（目标资产自身；依赖原始开高低收与成交量）——
+
+def _r(p):
+    return log_ret(p["TARGET"], 1)
+
+
+@feature("own_volume_ratio_1w", ["TARGET:Volume"], "量比（周版本）：最近 5 日均量 / 之前 20 日均量，取对数")
+def _(p):
+    v = p["TARGET:Volume"]
+    return np.log(v.rolling(W).mean() / v.shift(W).rolling(4 * W).mean())
+
+
+@feature("own_volume_z_52w", ["TARGET:Volume"], "周成交量相对过去一年的 Z 分数（异常放量/缩量）")
+def _(p):
+    return rolling_z(np.log(p["TARGET:Volume"].rolling(W).sum()), 252)
+
+
+@feature("own_updown_volume_4w", ["TARGET", "TARGET:Volume"], "近 4 周上涨日成交量 / 下跌日成交量，取对数")
+def _(p):
+    r, v = _r(p), p["TARGET:Volume"]
+    up = v.where(r > 0, 0.0).rolling(4 * W).sum()
+    down = v.where(r < 0, 0.0).rolling(4 * W).sum()
+    return np.log((up + 1) / (down + 1))
+
+
+@feature("own_obv_chg_4w", ["TARGET", "TARGET:Volume"], "OBV 能量潮近 4 周变化 / 同期总成交量")
+def _(p):
+    r, v = _r(p), p["TARGET:Volume"]
+    return (np.sign(r) * v).rolling(4 * W).sum() / v.rolling(4 * W).sum()
+
+
+@feature("own_pv_corr_4w", ["TARGET", "TARGET:Volume"], "近 4 周日收益与成交量变化的相关系数")
+def _(p):
+    return _r(p).rolling(4 * W).corr(np.log(p["TARGET:Volume"]).diff())
+
+
+@feature("own_amihud_4w", ["TARGET", "TARGET:Close", "TARGET:Volume"],
+         "Amihud 非流动性：|收益| / 成交额 的 4 周均值，取对数后做 1 年 Z 分数")
+def _(p):
+    illiq = (_r(p).abs() / (p["TARGET:Close"] * p["TARGET:Volume"])).rolling(4 * W).mean()
+    return rolling_z(np.log(illiq), 252)
+
+
+@feature("own_rv_parkinson_4w", ["TARGET:High", "TARGET:Low"], "Parkinson 波动率：用日内最高/最低价估计（周化）")
+def _(p):
+    hl = np.log(p["TARGET:High"] / p["TARGET:Low"]) ** 2 / (4 * np.log(2))
+    return np.sqrt(hl.rolling(4 * W).mean() * W)
+
+
+@feature("own_rv_gk_4w", ["TARGET:Open", "TARGET:High", "TARGET:Low", "TARGET:Close"],
+         "Garman-Klass 波动率：用开高低收估计（周化）")
+def _(p):
+    hl = np.log(p["TARGET:High"] / p["TARGET:Low"]) ** 2
+    co = np.log(p["TARGET:Close"] / p["TARGET:Open"]) ** 2
+    var = (0.5 * hl - (2 * np.log(2) - 1) * co).clip(lower=0)
+    return np.sqrt(var.rolling(4 * W).mean() * W)
+
+
+# —— 波动率补充 ——
+
+@feature("vvix_log", ["^VVIX"], "VVIX（VIX 的波动率）的对数")
+def _(p):
+    return np.log(p["^VVIX"])
+
+
+@feature("vix9d_term", ["^VIX9D", "^VIX"], "超短期期限结构：VIX9D / VIX，大于 1 表示短期恐慌")
+def _(p):
+    return np.log(p["^VIX9D"] / p["^VIX"])

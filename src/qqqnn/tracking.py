@@ -80,3 +80,48 @@ def read_status(run_dir: Path) -> dict:
         return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     except json.JSONDecodeError:
         return {}
+
+
+class SubTracker:
+    """把一个子阶段的 0–1 进度映射到整体进度的 [lo, hi] 区间，其余调用原样转发。
+
+    用于多阶段任务（如逐周实验先挑污染强度、再正式回放），让前端进度条单调前进而不是每个阶段从 0 重来。
+    """
+
+    def __init__(self, parent, lo: float, hi: float):
+        self.parent, self.lo, self.hi = parent, lo, hi
+        self.run_id = getattr(parent, "run_id", "null")
+        self.dir = getattr(parent, "dir", None)
+
+    def log(self, **event) -> None:
+        self.parent.log(**event)
+
+    def message(self, text: str) -> None:
+        self.parent.message(text)
+
+    def status(self, **fields) -> None:
+        if "progress" in fields and fields["progress"] is not None:
+            fields["progress"] = self.lo + (self.hi - self.lo) * float(fields["progress"])
+        self.parent.status(**fields)
+
+
+class WorkerTracker:
+    """并行子进程里用的记录器：只往同一个 progress.jsonl 追加事件（每行一次写入，追加模式下不会互相截断），
+    不改 status.json（整体进度由主进程统一更新）。"""
+
+    def __init__(self, run_dir: Path | None):
+        self.run_id = run_dir.name if run_dir else "null"
+        self.dir = None  # 子进程不写结果文件
+        self._f = (run_dir / "progress.jsonl").open("a", encoding="utf-8") if run_dir else None
+
+    def log(self, **event) -> None:
+        if self._f is None:
+            return
+        event["t"] = datetime.now().isoformat(timespec="milliseconds")
+        self._f.write(json.dumps(event, ensure_ascii=False, default=float) + "\n")
+        self._f.flush()
+
+    def message(self, text: str) -> None:
+        self.log(kind="message", text=text)
+
+    def status(self, **fields) -> None: ...

@@ -22,10 +22,13 @@ week = labels[st.selectbox("选择预测周", list(labels))]
 w = live.load_week(cfg, week)
 p, fan = w["prediction"], w["fan"]
 
+ctx = pipeline.prediction_context(cfg, p)
 c = st.columns(5)
-c[0].metric("上涨概率", ui.pct(p["p_up"]), help="多任务神经网络（5 个种子集成）的输出")
-c[1].metric("预测周波动率", ui.pct(p["vol"], 2), help="下一周日收益平方和的平方根")
-c[2].metric("大跌（< -3%）概率", ui.pct(p["p_crash"]))
+c[0].metric("上涨概率", ui.pct(p["p_up"]), ui.rank_text(ctx.get("p_up")), delta_color="off", delta_arrow="off",
+            help="多任务神经网络（5 个种子集成）的输出；下方是它在历史样本外预测中的位置")
+c[1].metric("预测周波动率", ui.pct(p["vol"], 2), ui.rank_text(ctx.get("vol")), delta_color="off", delta_arrow="off",
+            help="下一周日收益平方和的平方根")
+c[2].metric("大跌（< -3%）概率", ui.pct(p["p_crash"]), ui.rank_text(ctx.get("p_crash")), delta_color="off", delta_arrow="off")
 c[3].metric("模型分歧", f"±{p['p_up_std']:.1%}", help="5 个随机种子之间上涨概率的标准差，越大越不确定")
 c[4].metric("扇面宽度系数 κ", f"{p['kappa']:.2f}", help="ACI 根据历史覆盖率自动校正，>1 表示放宽")
 

@@ -6,7 +6,7 @@
 
 每周五收盘后，用历史数据训练的多任务神经网络预测 QQQ **下一周**的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据每周偏差自我校准。配套 Streamlit 前端：看训练过程、回测评分、本周预测与实际走势的叠加。
 
-**当前阶段**：P0–P3.5 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、30 个分组特征、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件）。下一步是 P4（冠军/挑战者影子模式、漂移检测）。路线图见 `docs/METHODOLOGY.md` 末尾。
+**当前阶段**：P0–P4 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、分组特征含量价、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件、输入闸门 + 隐藏层剪枝的主模型 `mlp_gated`、逐周训练实验与追踪、训练回放视频）。下一步是 P5（冠军/挑战者影子模式、漂移检测）。路线图见 `docs/METHODOLOGY.md` 末尾。
 
 ## 铁律（违反即视为 bug）
 
@@ -27,23 +27,25 @@
 
 ```
 configs/            base.yaml（数据、切分、扇面参数）  model.yaml（超参数、latent 开关）  features.yaml（特征分组）
-                    events/holidays.csv  events/fomc.csv（每年年底补充下一年）
+                    events/holidays.csv  events/fomc.csv  events/cpi.csv（每年年底补充下一年）
 src/qqqnn/
   config.py         读取配置和 .env，项目里唯一的配置入口
-  data/             sources.py（数据源注册表）  store.py（parquet 缓存）  calendar.py（交易日历、周锚点、事件）
-  features/         registry.py（@feature 注册表）  market.py  macro.py  build.py（周度对齐 → Dataset）
+  data/             sources.py（数据源注册表）  store.py（parquet 缓存）  calendar.py（交易日历、周锚点、事件、NYSE 休市规则）
+  features/         registry.py（@feature 注册表）  market.py（含量价）  macro.py（含日历）  build.py（周度对齐 → Dataset）
   targets.py        下周收益、涨跌、波动率、大跌标签
   validation/       splits.py（滚动前推 + purge/embargo + 保留集锁）  scorecard.py（评分卡 → experiments.csv）
-  models/           base.py（接口与注册表）  baselines.py  gbm.py  nn.py（多任务 MLP + 深度集成）
+  models/           base.py（接口与注册表）  baselines.py  gbm.py  nn.py（多任务 MLP + 深度集成 + 闸门/剪枝）
+                    online.py（逐周训练实验：底模 + 每周热启动微调，只用于实验与视频）
                     latent.py（隐变量 z：用样本外偏差修正预测，每任务 2 个参数）
   fan/              intraday.py（日内 U 型、FOMC 倍数校准）  simulate.py（蒙特卡洛路径）  aci.py（自适应宽度）
   tracking.py       训练进度 → results/runs/<id>/progress.jsonl、status.json
   live.py           每周预测存档与复盘 → results/live/<周一>/
-  pipeline.py       唯一的流程编排处：run_backtest / run_weekly
+  pipeline.py       唯一的流程编排处：run_backtest / run_weekly / run_weekly_experiment / 前端用的汇总函数
+  viz/video.py      训练回放视频（matplotlib 画帧 → ffmpeg 编码 MP4，横屏/竖屏）
   cli.py            命令行入口
 app/                Streamlit 前端（Home.py + pages/），ui.py 为公共图表与按钮
-tests/              防泄漏、扇面、ACI 测试
-results/            experiments.csv（入库）  live/（入库）  runs/（不入库）
+tests/              防泄漏、扇面、ACI、闸门、视频测试
+results/            experiments.csv（入库）  live/（入库）  runs/、videos/（不入库）
 ```
 
 数据流：`fetch → data/raw → build_dataset（周度 X/Y）→ walk_forward 回测（OOF）→ ACI 校准 → 正式训练 → 预测 → 扇面 → results/live`
@@ -52,7 +54,7 @@ results/            experiments.csv（入库）  live/（入库）  runs/（不�
 
 - `app/` 只做两件事：**读取** `results/`、`data/raw/` 并画图；**调用** `qqqnn` 里的函数（如 `pipeline`、`live`、`scorecard`）。
 - 不在 `app/` 里写任何计算逻辑（指标、模型、数据处理）。需要新数字时，先在 `src/qqqnn/` 里加函数，再由页面调用。
-- 训练在独立子进程中运行（`ui.start_weekly`），前端通过 `progress.jsonl` / `status.json` 轮询，二者解耦。
+- 训练、渲染都在独立子进程中运行（`ui.start_weekly`、`ui.start_render`），前端通过 `progress.jsonl` / `status.json` 轮询，二者解耦。
 - 修改 `app/ui.py` 或 `src/qqqnn/` 后要**重启前端**：Streamlit 的热重载不可靠，旧模块会被继续使用。
 
 ## 常见修改的标准步骤
@@ -87,6 +89,9 @@ uv run ruff check .              # 代码检查
 uv run qqq fetch                 # 更新数据
 uv run qqq backtest --notes "…"  # 回测四个模型，写入 experiments.csv（--pool/--no-pool 切换多资产联合训练）
 uv run qqq ablation              # 对照实验 A（市场+宏观）/ B（+政策）/ C（+隐变量 z）
+uv run qqq compare-groups --add volume --add calendar   # 特征组对照：基线 / 逐个加入 / 全部加入
+uv run qqq weekly-exp --arm W1G  # 逐周训练实验（W1 微调 / W1G +闸门 / W2 过拟合+污染 / W3 随机标签）
+uv run qqq render --run <id> --format both   # 把逐周实验渲染成训练回放视频（需要 ffmpeg）
 uv run qqq weekly                # 每周流程（等同前端按钮）；--now 2026-12-12T10:00 可模拟时间
 uv run qqq app                   # 启动前端 http://localhost:8501
 ```

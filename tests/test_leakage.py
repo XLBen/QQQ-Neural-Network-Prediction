@@ -119,3 +119,19 @@ def test_pooled_rows_respect_fold_dates():
     assert Ytr["next_anchor"].max() < fold.val[0]
     Xno, _ = _rows(ds, fold.train, pool=False)
     assert len(Xno) == len(fold.train)
+
+
+def test_weekly_walk_forward_uses_only_known_labels():
+    """逐周前推：每个测试周 t 的训练/验证标签必须在 t 收盘时已知；不触碰保留集。"""
+    from qqqnn.validation.splits import weekly_walk_forward
+
+    Y = _weekly_Y()
+    folds = weekly_walk_forward(Y, CFG, "2013-01-01", "2023-12-31")
+    assert len(folds) > 500
+    for f in folds[:: 25] + folds[-3:]:
+        t = f.test[0]
+        known = f.train.union(f.val)
+        assert Y.loc[known, "next_anchor"].max() <= t
+        assert t not in known
+        assert Y.loc[f.train, "next_anchor"].max() < f.val[0]
+    assert all(Y.loc[f.test, "next_anchor"].max() < pd.Timestamp("2024-01-01") for f in folds)

@@ -5,7 +5,7 @@ import math
 import streamlit as st
 import ui
 
-from qqqnn import live
+from qqqnn import live, pipeline
 
 cfg = ui.setup("QQQ 神经网络预测")
 
@@ -21,10 +21,12 @@ if weeks:
     w = live.load_week(cfg, weeks[-1])
     p = w["prediction"]
     st.subheader(f"最新预测：{p['week']} 这一周（训练截止 {p['cutoff']}）")
+    ctx = pipeline.prediction_context(cfg, p)
     c = st.columns(4)
-    c[0].metric("上涨概率", ui.pct(p["p_up"]), help="历史上约 58% 的周是上涨的")
-    c[1].metric("预测周波动率", ui.pct(p["vol"], 2))
-    c[2].metric("大跌（< -3%）概率", ui.pct(p["p_crash"]))
+    c[0].metric("上涨概率", ui.pct(p["p_up"]), ui.rank_text(ctx.get("p_up")), delta_color="off", delta_arrow="off",
+                help="历史上约 58% 的周是上涨的；下方是它在 2013–2023 历史样本外预测中的位置")
+    c[1].metric("预测周波动率", ui.pct(p["vol"], 2), ui.rank_text(ctx.get("vol")), delta_color="off", delta_arrow="off")
+    c[2].metric("大跌（< -3%）概率", ui.pct(p["p_crash"]), ui.rank_text(ctx.get("p_crash")), delta_color="off", delta_arrow="off")
     lo, hi = p["weekly_band80"]
     c[3].metric("80% 区间（周收益）", f"{math.exp(lo) - 1:+.1%} ~ {math.exp(hi) - 1:+.1%}")
     st.page_link("pages/1_本周预测.py", label="查看扇面图与实际走势 →", icon="📊")
@@ -40,6 +42,8 @@ st.markdown(
 - **回测评分**：各模型与基准的对比、概率校准、扇面覆盖率
 - **历史周记录**：每周预测与实际的对比
 - **数据状态**：各数据序列的更新情况
+- **逐周追踪**：2013–2023 一周一周回放：预测区间、目标价与实际收盘，命中率、特征闸门、活跃神经元
+- **训练视频**：把逐周回放渲染成 MP4（横屏 16:9 / 竖屏 9:16），点按钮才渲染
 
 > 研究和学习用途，不构成投资建议。
 """

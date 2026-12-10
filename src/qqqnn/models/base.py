@@ -43,9 +43,13 @@ class Model:
 
 
 def make_model(name: str, cfg: dict) -> Model:
-    from qqqnn.models import baselines, gbm, nn  # noqa: F401  导入即注册
+    from qqqnn.models import baselines, gbm, nn, online  # noqa: F401  导入即注册
 
-    return MODELS[name](cfg["models"].get(name, {}))
+    cls = MODELS[name]
+    params = cfg["models"].get(name, {})
+    if getattr(cls, "params_from", None):  # 变体模型继承基础模型的超参数，再叠加自己的
+        params = {**cfg["models"][cls.params_from], **params}
+    return cls(params)
 
 
 class Prep:

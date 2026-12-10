@@ -23,6 +23,16 @@ if exp_file.exists():
     st.caption("auc_up：方向区分能力（0.5=随机）｜brier_skill：概率比「历史上涨频率」好多少（>0 更好）｜"
                "vol_mae_log：波动率预测误差（越小越好，对比 vol_mae_naive）｜sharpe/maxdd：简单择时策略 vs 一直持有")
     st.dataframe(exp.iloc[::-1], use_container_width=True, height=300)
+    if "train_auc_up" in exp and exp["train_auc_up"].notna().any():
+        w = exp[exp["train_auc_up"].notna()].drop_duplicates("model", keep="last")
+        st.subheader("逐周训练实验：训练集 AUC vs 样本外 AUC")
+        fw = go.Figure([go.Bar(x=w["model"], y=w["train_auc_up"], name="训练集（见过的数据）"),
+                        go.Bar(x=w["model"], y=w["auc_up"], name="样本外（下一周）")])
+        fw.add_hline(y=0.5, line=dict(color="gray", dash="dot"), annotation_text="0.5 = 猜硬币")
+        fw.update_layout(barmode="group", height=360, yaxis_range=[0.4, 1.0])
+        st.plotly_chart(fw, use_container_width=True)
+        st.caption("训练集 AUC 越高、样本外越接近 0.5，说明网络是在记忆历史，而不是学到了能用于下一周的规律。"
+                   "W3 用的是随机打乱的标签：它在训练集上也能拟合得很好，但对下一周毫无预测力。")
 
 runs = [r for r in list_runs(cfg) if list(r.glob("oof_*.parquet"))]
 if not runs:

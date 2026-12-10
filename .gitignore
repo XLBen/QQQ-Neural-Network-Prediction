@@ -14,3 +14,4 @@ __pycache__/
 .DS_Store
 # Claude 本地设置
 .claude/settings.local.json
+results/videos/

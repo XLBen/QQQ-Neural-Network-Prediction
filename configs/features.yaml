@@ -40,4 +40,21 @@ groups:
     - fomc_next_week
     - cpi_next_week
 
-enabled_groups: [market, macro, policy]
+  # 量价（目标资产自身）与波动率补充：P4 新增，由对照实验决定是否启用
+  volume:
+    - own_volume_ratio_1w
+    - own_volume_z_52w
+    - own_updown_volume_4w
+    - own_obv_chg_4w
+    - own_pv_corr_4w
+    - own_amihud_4w
+    - own_rv_parkinson_4w
+    - own_rv_gk_4w
+    - vvix_log
+    - vix9d_term
+  calendar:
+    - opex_next_week
+    - month_end_next_week
+    - short_week_next
+
+enabled_groups: [market, macro, policy, volume]

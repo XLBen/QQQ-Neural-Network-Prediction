@@ -17,6 +17,7 @@ dependencies = [
     "typer>=0.12",
     "streamlit>=1.36",
     "plotly>=5.20",
+    "matplotlib>=3.8",
 ]
 
 [project.scripts]

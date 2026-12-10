@@ -33,10 +33,15 @@ def load_panel(cfg: dict, cutoff: pd.Timestamp | None = None) -> Panel:
         df = store.load(cfg, "yahoo", ticker)
         if df is None:
             continue
-        s = df["Adj Close"].reindex(days).ffill(limit=5)
         lag = (opts or {}).get("lag_days", 0)
+        s = df["Adj Close"].reindex(days).ffill(limit=5)
         panel[ticker] = s.shift(lag) if lag else s
-    panel["TARGET"] = panel["QQQ"]  # 目标资产；多资产训练时替换
+        # 量价特征用的原始开高低收与成交量（键名 "QQQ:Volume" 等），后移规则与收盘价相同
+        for col in OHLCV:
+            if col in df and df[col].fillna(0).gt(0).any():
+                c = df[col].reindex(days)
+                panel[f"{ticker}:{col}"] = c.shift(lag) if lag else c
+    panel.update(target_alias(panel, "QQQ"))  # 目标资产；多资产训练时替换
     for sid, opts in cfg["data"]["fred"].items():
         df = store.load(cfg, "fred", sid)
         if df is None:
@@ -46,6 +51,23 @@ def load_panel(cfg: dict, cutoff: pd.Timestamp | None = None) -> Panel:
         s = s[~s.index.duplicated(keep="last")].sort_index()
         panel[sid] = s.reindex(days.union(s.index)).ffill().reindex(days)
     return panel
+
+
+OHLCV = ("Open", "High", "Low", "Close", "Volume")
+
+
+def target_alias(panel: Panel, asset: str) -> Panel:
+    """把 asset 的收盘价与开高低收量映射成 TARGET、TARGET:Open 等键。"""
+    out = {"TARGET": panel[asset]}
+    for col in OHLCV:
+        if f"{asset}:{col}" in panel:
+            out[f"TARGET:{col}"] = panel[f"{asset}:{col}"]
+    return out
+
+
+def is_own(name: str) -> bool:
+    """是否「目标资产自身」类特征（依赖 TARGET 或 TARGET:*）。"""
+    return any(d == "TARGET" or d.startswith("TARGET:") for d in FEATURES[name].deps)
 
 
 def enabled_features(cfg: dict, groups: list[str] | None = None) -> list[str]:
@@ -75,24 +97,25 @@ class Dataset:
     extra: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = field(default_factory=dict)  # 其他资产 (X, Y)
 
 
-def build_dataset(cfg: dict, now: datetime) -> Dataset:
-    """按 now 时刻构建数据集。只使用 now 之前已经结束的周。"""
+def build_dataset(cfg: dict, now: datetime, groups: list[str] | None = None) -> Dataset:
+    """按 now 时刻构建数据集。只使用 now 之前已经结束的周。groups 为空时用配置里启用的特征组。"""
     panel = load_panel(cfg)
     days = panel["QQQ"].dropna().index
     anchors = calendar.complete_week_anchors(days, now)
     pred_anchor = anchors[-1]
     # 截断到预测锚点：之后的任何数据都不参与特征和标签
     panel = {k: v[v.index <= pred_anchor] for k, v in panel.items()}
-    names = enabled_features(cfg)
+    names = enabled_features(cfg, groups)
     daily = build_daily_features(panel, names)
     X, Y, X_all = _weekly(cfg, daily, panel["TARGET"], anchors)
     # 其他资产：只重算「目标资产自身」类特征，其余全市场特征共用
-    own = [n for n in names if FEATURES[n].deps == ("TARGET",)]
+    own = [n for n in names if is_own(n)]
     extra = {}
     for asset in cfg["multi_asset"]["assets"]:
         if asset not in panel or asset == "QQQ":
             continue
-        pa = {**panel, "TARGET": panel[asset]}
+        pa = {k: v for k, v in panel.items() if not k.startswith("TARGET")}
+        pa.update(target_alias(panel, asset))
         daily_a = daily.copy()
         daily_a[own] = build_daily_features(pa, own)
         Xa, Ya, _ = _weekly(cfg, daily_a, panel[asset], anchors)

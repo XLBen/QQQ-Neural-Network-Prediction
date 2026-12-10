@@ -24,6 +24,20 @@ mlp:
   seeds: [0, 1, 2, 3, 4]
   label_smoothing: 0.05
   loss_weights: {up: 1.0, crash: 0.5, vol: 0.5}
+  # 自动调节神经元占比（mlp_gated 会强制打开 input/hidden）：
+  # 输入闸门 g=sigmoid(a) 与隐藏层缩放 γ 都带 L1 惩罚；训练后 |γ| < 阈值×本层最大值 的神经元被剪掉
+  gates: {input: false, hidden: false, l1_input: 0.05, l1_hidden: 0.05, prune_threshold: 0.1, lr: 0.01}
+
+# 逐周训练实验（models/online.py；继承 mlp 的超参数）。只用于实验与训练回放视频，不是正式模型。
+mlp_online:
+  base_end: "2012-12-31"      # 底模只用此日期之前结束的标签
+  overfit_epochs: 300         # W2/W3「先过拟合」：关掉正则化后固定训练这么多轮
+  finetune_epochs: 1          # 每周微调轮数
+  finetune_lr: 0.0001         # 每周微调学习率（底模的 1/10，防止逐周漂移）
+  recent_weeks: 52            # 微调数据：最近 52 周 + 同样多的随机旧周（回放，防止遗忘）
+  noise_grid: [0.1, 0.3, 0.5] # W2「加污染」：输入高斯噪声 σ 候选
+  flip_grid: [0.05, 0.15]     # W2「加污染」：涨跌标签翻转概率候选
+  noise_select: ["2011-01-01", "2012-12-31"]  # 只用这段验证期挑选噪声强度
 
 # 隐变量 z（models/latent.py）：每个任务 2 个参数（记忆 λ、修正力度 β）。
 # enabled 由 A/B/C 对照实验决定，改动需登记 docs/DECISIONS.md。

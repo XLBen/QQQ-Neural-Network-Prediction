@@ -32,6 +32,8 @@ data:
     "^DJU": {}
     "^VIX": {}
     "^VIX3M": {}
+    "^VVIX": {}
+    "^VIX9D": {}
     "^SKEW": {}
     "^MOVE": {}
     "HG=F": {}
@@ -87,3 +89,8 @@ fan:
 
 strategy:
   cost_bps: 2                   # 每次调仓的单边成本（基点）
+
+# 并行计算：回测的各折、污染强度的各候选分给多个进程同时训练（结果与串行一致）
+compute:
+  workers: auto            # auto = CPU 核数 - 1；设为 1 即串行
+  threads_per_worker: 1    # 网络很小，多线程反而更慢

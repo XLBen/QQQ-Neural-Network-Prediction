@@ -16,7 +16,7 @@ COLUMNS = [
     "auc_up", "brier_up", "brier_base", "brier_skill",
     "vol_mae_log", "vol_mae_naive", "auc_crash",
     "strat_sharpe", "bh_sharpe", "strat_maxdd", "bh_maxdd",
-    "dir_hit", "dir_hit_base", "notes",
+    "dir_hit", "dir_hit_base", "train_auc_up", "notes",
 ]
 
 

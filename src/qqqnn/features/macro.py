@@ -66,3 +66,34 @@ def _(p):
 @feature("cpi_next_week", ["QQQ"], "下一周是否有 CPI 发布（日程提前公布）")
 def _(p):
     return _event_next_week(p["QQQ"].index, calendar.cpi_days())
+
+
+# —— 日历（日程提前已知）——
+
+def _next_monday(idx: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    return idx - pd.to_timedelta(idx.weekday, unit="D") + pd.Timedelta(days=7)
+
+
+@feature("opex_next_week", ["QQQ"], "下一周是否有月度期权到期日（每月第三个周五）")
+def _(p):
+    idx = p["QQQ"].index
+    nm = _next_monday(idx)
+    nf = nm + pd.Timedelta(days=4)
+    third_friday = (nf.day >= 15) & (nf.day <= 21)  # 第三个周五一定落在 15–21 日
+    return pd.Series(third_friday.astype(float), index=idx)
+
+
+@feature("month_end_next_week", ["QQQ"], "下一周是否包含月末最后一个交易日")
+def _(p):
+    idx = p["QQQ"].index
+    nm = _next_monday(idx)
+    return pd.Series((nm.month != (nm + pd.Timedelta(days=7)).month).astype(float), index=idx)
+
+
+@feature("short_week_next", ["QQQ"], "下一周是否因休市少于 5 个交易日")
+def _(p):
+    idx = p["QQQ"].index
+    nm = _next_monday(idx)
+    hol = calendar.nyse_holidays()
+    n_closed = sum(np.isin(nm + pd.Timedelta(days=k), list(hol)).astype(int) for k in range(5))
+    return pd.Series((n_closed > 0).astype(float), index=idx)
