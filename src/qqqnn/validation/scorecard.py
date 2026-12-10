@@ -16,7 +16,7 @@ COLUMNS = [
     "auc_up", "brier_up", "brier_base", "brier_skill",
     "vol_mae_log", "vol_mae_naive", "auc_crash",
     "strat_sharpe", "bh_sharpe", "strat_maxdd", "bh_maxdd",
-    "dir_hit", "dir_hit_base", "train_auc_up", "notes",
+    "dir_hit", "dir_hit_base", "dir_pvalue", "dir_hit_wk", "dir_hit_base_wk", "auc_up_wk", "n_wk", "train_auc_up", "notes",
 ]
 
 
@@ -33,6 +33,25 @@ def strategy_returns(p_up: pd.Series, y_ret: pd.Series, cost_bps: float) -> pd.S
     pos = (p_up > 0.5).astype(float)
     turn = pos.diff().abs().fillna(pos.iloc[0])
     return pos * y_ret - turn * cost_bps / 1e4
+
+
+def dir_pvalue(p_up: pd.Series, y_up: pd.Series) -> float:
+    """方向命中率是否显著高于「永远猜涨」：单侧配对二项检验（McNemar 精确版）。
+
+    只有模型判「跌」的周两者才不同：猜对（真跌）记 b，猜错（其实涨了）记 c；H0 下 b ~ Binom(b+c, 0.5)。
+    """
+    from scipy.stats import binom
+
+    down = p_up <= 0.5
+    b = int((down & (y_up == 0)).sum())
+    c = int((down & (y_up == 1)).sum())
+    return float(binom.sf(b - 1, b + c, 0.5)) if b + c else 1.0
+
+
+def period_slice(oof: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
+    """取出测试年份 start–end（含两端）的样本外预测。"""
+    y = oof.index.year
+    return oof[(y >= int(start)) & (y <= int(end))]
 
 
 def score(oof: pd.DataFrame, Y: pd.DataFrame, cost_bps: float) -> dict:
@@ -58,6 +77,25 @@ def score(oof: pd.DataFrame, Y: pd.DataFrame, cost_bps: float) -> dict:
         # 情景收束的方向命中率：p_up > 0.5 判为偏涨；对照「永远猜涨」
         "dir_hit": float(((oof["p_up"] > 0.5) == y["y_up"].astype(bool)).mean()),
         "dir_hit_base": float(y["y_up"].mean()),
+        **_week_metrics(oof, y),
+    }
+
+
+def _week_metrics(oof: pd.DataFrame, y: pd.DataFrame) -> dict:
+    """日度样本：只取「周五 → 下周五」的完整自然周（互不重叠）算命中率和显著性，与永远猜涨公平比较。
+
+    周度样本时这些行就是全部行。dir_pvalue 一律只在互不重叠的行上算，避免重叠样本夸大显著性。
+    """
+    wk = y["week_end"] == 1 if "week_end" in y else pd.Series(True, index=y.index)
+    o, yy = oof[wk.to_numpy()], y[wk]
+    if len(o) == 0:
+        return {"dir_pvalue": np.nan, "dir_hit_wk": np.nan, "dir_hit_base_wk": np.nan, "auc_up_wk": np.nan, "n_wk": 0}
+    return {
+        "dir_pvalue": dir_pvalue(o["p_up"], yy["y_up"]),
+        "dir_hit_wk": float(((o["p_up"] > 0.5) == yy["y_up"].astype(bool)).mean()),
+        "dir_hit_base_wk": float(yy["y_up"].mean()),
+        "auc_up_wk": float(roc_auc_score(yy["y_up"], o["p_up"])) if yy["y_up"].nunique() > 1 else np.nan,
+        "n_wk": int(len(o)),
     }
 
 

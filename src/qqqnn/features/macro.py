@@ -48,52 +48,66 @@ def _(p):
 
 # —— 政策代理：日程是事先公布的，提前知道不算未来信息 ——
 
-def _event_next_week(idx: pd.DatetimeIndex, days: set[pd.Timestamp]) -> pd.Series:
-    """对每个交易日：下一周（周一到周五）是否有该事件。"""
-    next_monday = idx - pd.to_timedelta(idx.weekday, unit="D") + pd.Timedelta(days=7)
+# 「目标期」= 从当天收盘到预测目标日（自然周的最后一个交易日，见 calendar.target_ends）。
+# 周五（周末前最后一个交易日）的目标期就是下一整周，和原来的「下一周」含义一致。
+
+def _event_in_window(idx: pd.DatetimeIndex, days: set[pd.Timestamp]) -> pd.Series:
+    """对每个交易日：目标期 (d, 目标日] 内是否有该事件。"""
+    ends = calendar.target_ends(idx)
     ev = pd.DatetimeIndex(sorted(days))
-    pos = ev.searchsorted(next_monday)
+    pos = ev.searchsorted(idx, side="right")
     nxt = ev[np.minimum(pos, len(ev) - 1)]
-    has = (pos < len(ev)) & (nxt < next_monday + pd.Timedelta(days=5))
+    has = (pos < len(ev)) & (nxt <= pd.DatetimeIndex(ends))
     return pd.Series(has.astype(float), index=idx)
 
 
-@feature("fomc_next_week", ["QQQ"], "下一周是否有 FOMC 议息决议（日程提前公布）")
+@feature("fomc_next_week", ["QQQ"], "目标期内是否有 FOMC 议息决议（日程提前公布）")
 def _(p):
-    return _event_next_week(p["QQQ"].index, calendar.fomc_days())
+    return _event_in_window(p["QQQ"].index, calendar.fomc_days())
 
 
-@feature("cpi_next_week", ["QQQ"], "下一周是否有 CPI 发布（日程提前公布）")
+@feature("cpi_next_week", ["QQQ"], "目标期内是否有 CPI 发布（日程提前公布）")
 def _(p):
-    return _event_next_week(p["QQQ"].index, calendar.cpi_days())
+    return _event_in_window(p["QQQ"].index, calendar.cpi_days())
 
 
 # —— 日历（日程提前已知）——
 
-def _next_monday(idx: pd.DatetimeIndex) -> pd.DatetimeIndex:
-    return idx - pd.to_timedelta(idx.weekday, unit="D") + pd.Timedelta(days=7)
+def _opex_days() -> set[pd.Timestamp]:
+    """每月第三个周五（休市时提前到前一个交易日）。"""
+    cal = calendar.rule_trading_days()
+    out = set()
+    for m in pd.period_range(cal[0], cal[-1], freq="M"):
+        fri = [d for d in pd.date_range(m.start_time, m.end_time) if d.weekday() == 4][2]
+        out.add(cal[cal.searchsorted(fri, side="right") - 1])
+    return out
 
 
-@feature("opex_next_week", ["QQQ"], "下一周是否有月度期权到期日（每月第三个周五）")
+def _month_end_days() -> set[pd.Timestamp]:
+    cal = calendar.rule_trading_days()
+    return set(cal[:-1][cal[:-1].month != cal[1:].month])
+
+
+@feature("opex_next_week", ["QQQ"], "目标期内是否有月度期权到期日（每月第三个周五）")
+def _(p):
+    return _event_in_window(p["QQQ"].index, _opex_days())
+
+
+@feature("month_end_next_week", ["QQQ"], "目标期内是否包含月末最后一个交易日")
+def _(p):
+    return _event_in_window(p["QQQ"].index, _month_end_days())
+
+
+@feature("short_week_next", ["QQQ"], "目标日所在的那一周是否因休市少于 5 个交易日")
 def _(p):
     idx = p["QQQ"].index
-    nm = _next_monday(idx)
-    nf = nm + pd.Timedelta(days=4)
-    third_friday = (nf.day >= 15) & (nf.day <= 21)  # 第三个周五一定落在 15–21 日
-    return pd.Series(third_friday.astype(float), index=idx)
+    cal = calendar.rule_trading_days()
+    n = pd.Series(1, index=cal).groupby(cal.to_period("W-FRI")).sum()
+    ends = pd.DatetimeIndex(calendar.target_ends(idx))
+    return pd.Series((n.reindex(ends.to_period("W-FRI")).to_numpy() < 5).astype(float), index=idx)
 
 
-@feature("month_end_next_week", ["QQQ"], "下一周是否包含月末最后一个交易日")
+@feature("days_left", ["QQQ"], "目标期还剩几个交易日（周五预测下一整周 = 5，周四预测到周五 = 1）")
 def _(p):
     idx = p["QQQ"].index
-    nm = _next_monday(idx)
-    return pd.Series((nm.month != (nm + pd.Timedelta(days=7)).month).astype(float), index=idx)
-
-
-@feature("short_week_next", ["QQQ"], "下一周是否因休市少于 5 个交易日")
-def _(p):
-    idx = p["QQQ"].index
-    nm = _next_monday(idx)
-    hol = calendar.nyse_holidays()
-    n_closed = sum(np.isin(nm + pd.Timedelta(days=k), list(hol)).astype(int) for k in range(5))
-    return pd.Series((n_closed > 0).astype(float), index=idx)
+    return calendar.days_in_window(idx, calendar.target_ends(idx))

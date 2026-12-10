@@ -42,8 +42,24 @@ class Model:
         raise NotImplementedError
 
 
+def horizon_scale(X: pd.DataFrame) -> np.ndarray:
+    """目标期长度对波动的缩放：sqrt(剩余交易日 / 5)。方差随天数线性累积，所以波动按平方根缩放。
+
+    日度样本里目标期是 1–5 天，所有模型都先把波动换算成「5 天等效」再学、预测后再换算回来，
+    这样 1 天和 5 天的样本可以放在一起学。没有 days_left 列（或缺失）时按 5 天，即不缩放。
+    """
+    if "days_left" not in X:
+        return np.ones(len(X))
+    return np.sqrt(X["days_left"].fillna(5).clip(lower=1).to_numpy(dtype=float) / 5)
+
+
+def to_weekly(X: pd.DataFrame, Y: pd.DataFrame) -> pd.DataFrame:
+    """标签里的波动换算成 5 天等效（见 horizon_scale）。"""
+    return Y.assign(y_vol=Y["y_vol"].to_numpy() / horizon_scale(X))
+
+
 def make_model(name: str, cfg: dict) -> Model:
-    from qqqnn.models import baselines, gbm, nn, online  # noqa: F401  导入即注册
+    from qqqnn.models import baselines, gbm, har, nn, online  # noqa: F401  导入即注册
 
     cls = MODELS[name]
     params = cfg["models"].get(name, {})

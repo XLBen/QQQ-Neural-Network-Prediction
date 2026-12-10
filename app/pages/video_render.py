@@ -7,7 +7,8 @@ from qqqnn import pipeline
 from qqqnn.config import path
 from qqqnn.viz import video
 
-cfg = ui.setup("训练视频")
+cfg = ui.setup("训练视频", "把「逐周回放」做成视频：横屏 16:9 适合 B 站/YouTube，竖屏 9:16 适合抖音/小红书。"
+               "只有点「渲染视频」才会占用算力。")
 
 st.markdown("视频内容：神经网络的**全部节点和连线**随每周新数据微调而变化（蓝正红负，越粗越重要；"
             "节点大小 = 训练自动调节的闸门；灰点 = 被剪掉的神经元），旁边同步显示这一周的预测区间、"
@@ -17,7 +18,7 @@ runs = pipeline.list_experiment_runs(cfg)
 if not runs:
     st.info("还没有逐周训练实验。先运行：`uv run qqq weekly-exp --arm W1G`")
     st.stop()
-labels = {f"{r['arm']} · {r['desc']}（{r['run_id']}）": r for r in runs}
+labels = {f"{r['arm']} · {r['desc']}（{r['run_id'][4:6]}-{r['run_id'][6:8]} 运行）": r for r in runs}
 keys = list(labels)
 default = next((i for i, k in enumerate(keys) if labels[k]["arm"] == "W1G"), 0)  # 有闸门的组，节点大小会变化
 run = labels[st.selectbox("选择实验", keys, index=default)]

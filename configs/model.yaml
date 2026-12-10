@@ -28,6 +28,18 @@ mlp:
   # 输入闸门 g=sigmoid(a) 与隐藏层缩放 γ 都带 L1 惩罚；训练后 |γ| < 阈值×本层最大值 的神经元被剪掉
   gates: {input: false, hidden: false, l1_input: 0.05, l1_hidden: 0.05, prune_threshold: 0.1, lr: 0.01}
 
+# HAR 波动率模型（models/har.py）：日/周/月已实现波动 + VIX 的线性回归，业内波动率预测的标准基准
+har:
+  vol_features: [own_har_1d, own_har_1w, own_har_1m, vix_log]
+  alpha: 1.0
+# 神经网络 + HAR：方向与大跌来自神经网络，波动率取二者对数平均（blend = 神经网络的权重，事先固定为 0.5）
+mlp_har:
+  har_features: [own_har_1d, own_har_1w, own_har_1m, vix_log]
+  har_alpha: 1.0
+  blend: 0.5
+  nn_drop: [own_har_1d, own_har_1w, own_har_1m]   # 神经网络不看 HAR 分量：输入与原主模型相同
+
+
 # 逐周训练实验（models/online.py；继承 mlp 的超参数）。只用于实验与训练回放视频，不是正式模型。
 mlp_online:
   base_end: "2012-12-31"      # 底模只用此日期之前结束的标签

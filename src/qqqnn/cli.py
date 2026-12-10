@@ -24,7 +24,7 @@ def fetch():
 
 @app.command()
 def backtest(
-    model: list[str] = typer.Option(["mlp", "always_up", "logistic", "gbm"], help="要回测的模型，可多次指定"),
+    model: list[str] = typer.Option(["mlp_har", "always_up", "logistic", "gbm"], help="要回测的模型，可多次指定"),
     unlock_holdout: bool = typer.Option(False, help="评估锁定的保留集（需先在 DECISIONS.md 登记）"),
     notes: str = typer.Option("", help="写入 experiments.csv 的备注"),
     pool: bool = typer.Option(None, "--pool/--no-pool", help="是否多资产联合训练（默认按配置）"),
@@ -140,15 +140,62 @@ def ablation(notes: str = typer.Option("ablation", help="写入 experiments.csv 
         raise
 
 
+@app.command("tune-gates")
+def tune_gates(stage: str = typer.Option("select", help="select（2013–2018 选冠军）或 confirm（2019–2023 确认）")):
+    """神经元开关比例调参：输入闸门 L1 × 隐藏层剪枝阈值。每段只能跑一次，结果写 results/gate_tuning.json。"""
+    from qqqnn.pipeline import run_gate_tuning
+    from qqqnn.tracking import Tracker
+
+    cfg = load_config()
+    tracker = Tracker(cfg, "tunegates")
+    try:
+        out = run_gate_tuning(cfg, tracker, stage)
+        tracker.close(ok=True)
+    except Exception as e:
+        tracker.close(ok=False, error=repr(e))
+        raise
+    typer.echo(out)
+
+
+@app.command("model-card")
+def model_card():
+    """按每周流程的数据和固定超参数训练一次主模型，写出「网络里都有什么、各占多少」（不预测、不存档）。"""
+    from qqqnn.pipeline import fit_model_card
+    from qqqnn.tracking import Tracker
+
+    cfg = load_config()
+    tracker = Tracker(cfg, "modelcard")
+    try:
+        card = fit_model_card(cfg, tracker)
+        tracker.close(ok=True)
+    except Exception as e:
+        tracker.close(ok=False, error=repr(e))
+        raise
+    if card:
+        print(f"已写出 {tracker.dir / 'model_card.json'}：隐藏层 {card['hidden_sizes']} → 平均剩 {card['active']}")
+
+
+@app.command()
+def daily(
+    now: str = typer.Option(None, help="模拟的当前美东时间，如 2026-12-11T17:00（默认为真实时间）"),
+    no_fetch: bool = typer.Option(False, help="不下载新数据，直接用本地缓存"),
+    retrain: bool = typer.Option(False, help="不管本周是否已训练，都重新训练一次"),
+):
+    """每天收盘后：更新数据 → 复盘 → （每周一次）重训 → 预测到本周最后一个交易日 → 存档。"""
+    from qqqnn.pipeline import run_daily
+
+    run_daily(load_config(), datetime.fromisoformat(now) if now else None, fetch=not no_fetch, retrain=retrain)
+
+
 @app.command()
 def weekly(
-    now: str = typer.Option(None, help="模拟的当前美东时间，如 2026-12-12T10:00（默认为真实时间）"),
+    now: str = typer.Option(None, help="模拟的当前美东时间"),
     no_fetch: bool = typer.Option(False, help="不下载新数据，直接用本地缓存"),
 ):
-    """每周流程：更新数据 → 复盘 → 训练 → 预测下一周 → 存档。"""
-    from qqqnn.pipeline import run_weekly
+    """强制重训一次再预测（等同 daily --retrain）。"""
+    from qqqnn.pipeline import run_daily
 
-    run_weekly(load_config(), datetime.fromisoformat(now) if now else None, fetch=not no_fetch)
+    run_daily(load_config(), datetime.fromisoformat(now) if now else None, fetch=not no_fetch, retrain=True)
 
 
 @app.command(name="app")

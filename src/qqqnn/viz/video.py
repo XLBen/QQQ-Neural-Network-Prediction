@@ -30,25 +30,14 @@ from matplotlib import font_manager  # noqa: E402
 from matplotlib.collections import LineCollection  # noqa: E402
 from matplotlib.patches import Rectangle  # noqa: E402
 
+from qqqnn.features.labels import FEATURE_LABELS  # noqa: E402
+
 FONT_FILES = ["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/PingFang.ttc",
               "/System/Library/Fonts/STHeiti Medium.ttc"]
 BG, FG, MUTED = "#0E1117", "#E6E6E6", "#8A8F98"
 POS, NEG, UP, DOWN, BAND, PRICE = "#4C9BE8", "#E8574C", "#2CA02C", "#D62728", "#4C78A8", "#F0A202"
 
-SHORT = {
-    "own_ret_1w": "近1周涨跌", "own_ret_4w": "近4周涨跌", "own_ret_12w": "近12周涨跌", "own_dist_ma50": "偏离50日线",
-    "own_rv_4w": "近4周波动", "vix_log": "VIX", "vix_term": "VIX期限结构", "vrp": "波动风险溢价",
-    "skew_z": "SKEW尾部", "move_log": "MOVE债市波动", "smh_vs_qqq_4w": "半导体强弱", "rsp_vs_spy_12w": "等权vs市值",
-    "iwm_vs_spy_4w": "小盘vs大盘", "xly_vs_xlp_4w": "可选vs必选", "kre_vs_spy_4w": "地区银行",
-    "itb_vs_spy_4w": "住宅建筑", "djt_vs_spy_4w": "道指运输", "dju_vs_spy_4w": "道指公用",
-    "hyg_vs_ief_4w": "信用利差", "dxy_ret_4w": "美元指数", "usdjpy_ret_4w": "美元日元", "copper_gold_4w": "铜金比",
-    "us10y_chg_4w": "10年美债", "curve_2s10s": "2s10s利差", "claims_trend": "初请失业金", "nfci": "金融条件",
-    "nfci_chg_4w": "金融条件变化", "epu_z": "政策不确定性", "fomc_next_week": "下周FOMC", "cpi_next_week": "下周CPI",
-    "own_volume_ratio_1w": "量比", "own_volume_z_52w": "异常成交量", "own_updown_volume_4w": "涨跌量比",
-    "own_obv_chg_4w": "OBV能量潮", "own_pv_corr_4w": "量价相关", "own_amihud_4w": "流动性",
-    "own_rv_parkinson_4w": "高低价波动", "own_rv_gk_4w": "GK波动", "vvix_log": "VVIX", "vix9d_term": "VIX9D期限",
-    "opex_next_week": "下周期权到期", "month_end_next_week": "下周月末", "short_week_next": "下周缩短",
-}
+SHORT = FEATURE_LABELS
 OUTPUTS = ["上涨概率", "大跌概率", "波动率"]
 
 
@@ -347,9 +336,10 @@ def render(run_dir: Path, out: Path, layout: str = "16x9", frames_per_week: int 
     rnd.d1 = pd.Timestamp(full_track["next_anchor"].iloc[-1])  # 只渲染前几周时，进度条仍以全部数据为分母
     w, h = L.size
     out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.stem + ".part.mp4")  # 渲染完才改名，中途停止不会留下残缺的视频
     cmd = [ffmpeg_path(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w}x{h}",
            "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "medium",
-           "-movflags", "+faststart", str(out)]
+           "-movflags", "+faststart", str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
         n = len(track)
@@ -370,7 +360,9 @@ def render(run_dir: Path, out: Path, layout: str = "16x9", frames_per_week: int 
         proc.wait()
         rnd.close()
     if proc.returncode != 0:
+        tmp.unlink(missing_ok=True)
         raise RuntimeError(f"ffmpeg 编码失败（返回码 {proc.returncode}）")
+    tmp.replace(out)
     return out
 
 

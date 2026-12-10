@@ -16,7 +16,12 @@ import pandas as pd
 from scipy.stats import norm
 
 from qqqnn.data import calendar
-from qqqnn.fan.intraday import N_SLOTS
+from qqqnn.fan.intraday import BUCKETS, N_SLOTS
+
+
+def days_grid(days: list[pd.Timestamp]) -> pd.DatetimeIndex:
+    """这些交易日所有 5 分钟 K 线的起始时间（美东）。"""
+    return pd.DatetimeIndex([t for day in days for t in calendar.session_slots(day)])
 
 
 def week_grid(monday: pd.Timestamp) -> pd.DatetimeIndex:
@@ -51,16 +56,62 @@ def drift(p_up: float, scale: float) -> float:
     return float(scale * norm.ppf(np.clip(p_up, 0.05, 0.95)))
 
 
+def base_drift(grid: pd.DatetimeIndex, profile: dict) -> np.ndarray:
+    """每一步的「历史平均收益」（已收缩），由 intraday.drift_profile 的各成分拼出来。"""
+    fomc, cpi = calendar.fomc_days(), calendar.cpi_days()
+    slot = np.asarray(((grid.hour * 60 + grid.minute) - 570) // 5)
+    days = grid.normalize()
+    first = np.r_[True, days[1:] != days[:-1]]
+    base = np.zeros(len(grid))
+    for name, (lo, hi) in BUCKETS.items():
+        if name in profile["buckets"]:
+            n_slots = N_SLOTS if len(profile["buckets"]) == 1 else hi - lo
+            sel = (slot >= lo) & (slot < hi) if len(profile["buckets"]) > 1 else np.ones(len(grid), bool)
+            base[sel] += profile["buckets"][name]["kept"] / n_slots
+    base[first] += profile["overnight"]["kept"]
+    for k, w in enumerate(profile["weekday"]):  # 星期几的偏差平摊到当天盘中
+        base[np.asarray(days.weekday == k)] += w["kept"] / N_SLOTS
+    is_cpi = np.array([d in cpi for d in days])
+    base[first & is_cpi] += profile["cpi_gap"]["kept"]
+    is_fomc = np.array([d in fomc for d in days])
+    pre = is_fomc & (slot < 54)
+    if pre.any():
+        base[pre] += profile["fomc_pre"]["kept"] / 54
+    return base
+
+
 def simulate_paths(S0: float, p_up: float, sigma: float, kappa: float, s_res: float,
-                   shares: np.ndarray, df: float, n: int, seed: int = 0) -> np.ndarray:
-    """返回价格路径矩阵 [n, 步数]，第 j 列是第 j 根 5 分钟 K 线收盘时的价格。"""
+                   shares: np.ndarray, df: float, n: int, seed: int = 0, base: np.ndarray | None = None,
+                   mu: float | None = None) -> np.ndarray:
+    """返回价格路径矩阵 [n, 步数]，第 j 列是第 j 根 5 分钟 K 线收盘时的价格。
+
+    base：每一步的历史平均收益（base_drift）。给了它，一周的总漂移仍是 μ，只是先按 base 的形状分配，
+    剩下的 μ − Σbase 再按方差占比分配；不给时与旧版完全相同。mu：直接指定总漂移（周中更新时用）。
+    """
     rng = np.random.default_rng(seed)
     scale = kappa * sigma
-    mu = drift(p_up, scale)
+    mu = drift(p_up, scale) if mu is None else mu
     path_scale = scale * np.exp(s_res * rng.standard_normal(n) - s_res**2 / 2)  # 每条路径一个波动水平
     t = rng.standard_t(df, size=(n, len(shares))) * np.sqrt((df - 2) / df)  # 单位方差的肥尾噪声
-    steps = mu * shares + path_scale[:, None] * np.sqrt(shares) * t
+    det = mu * shares if base is None else base + (mu - base.sum()) * shares
+    steps = det + path_scale[:, None] * np.sqrt(shares) * t
     return S0 * np.exp(np.cumsum(steps, axis=1))
+
+
+def expected_path(S0: float, p_up: float, sigma: float, kappa: float, shares: np.ndarray,
+                  base: np.ndarray | None = None, mu: float | None = None) -> np.ndarray:
+    """不含噪声的中线：每一步的确定性漂移累加（模型认为「平均会怎么走」）。"""
+    mu = drift(p_up, kappa * sigma) if mu is None else mu
+    det = mu * shares if base is None else base + (mu - base.sum()) * shares
+    return S0 * np.exp(np.cumsum(det))
+
+
+def typical_path(paths: np.ndarray) -> np.ndarray:
+    """「典型走法」：终点收益与路径波动都最接近中位数的那一条模拟路径（示意，不是预测）。"""
+    lr = np.diff(np.log(paths), axis=1)
+    feats = np.column_stack([np.log(paths[:, -1] / paths[:, 0]), lr.std(axis=1)])
+    z = (feats - np.median(feats, axis=0)) / (feats.std(axis=0) + 1e-12)
+    return paths[int(np.argmin((z**2).sum(axis=1)))]
 
 
 def fan_summary(grid: pd.DatetimeIndex, paths: np.ndarray, quantiles: list[float], n_samples: int) -> dict:

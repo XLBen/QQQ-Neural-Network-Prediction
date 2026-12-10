@@ -11,7 +11,7 @@ import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
 from sklearn.metrics import log_loss
 
-from qqqnn.models.base import Model, Prep, register
+from qqqnn.models.base import Model, Prep, horizon_scale, register, to_weekly
 
 
 def _best_n_classifier(model, Z, y) -> int:
@@ -35,6 +35,7 @@ class GBM(Model):
         self.prep = Prep().fit(Xtr)
         Ztr, Zva = self.prep.transform(Xtr), self.prep.transform(Xva)
         Z = np.vstack([Ztr, Zva])
+        Ytr, Yva = to_weekly(Xtr, Ytr), to_weekly(Xva, Yva)
         Y = pd.concat([Ytr, Yva])
         best = {}
         self.models = {}
@@ -56,6 +57,6 @@ class GBM(Model):
         return pd.DataFrame({
             "p_up": self.models["up"].predict_proba(Z)[:, 1],
             "p_crash": self.models["crash"].predict_proba(Z)[:, 1],
-            "vol": np.exp(self.models["vol"].predict(Z)),
+            "vol": np.exp(self.models["vol"].predict(Z)) * horizon_scale(X),
             "p_up_std": 0.0,
         }, index=X.index)

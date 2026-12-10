@@ -62,7 +62,14 @@ multi_asset:
   enabled: true
   assets: [SPY, IWM, DIA, XLK, XLF, XLE, XLV, XLI, SMH, EFA, EEM]
 
-sample_start: "2008-01-01"      # 周度样本起点（特征需要约 1 年的滚动窗口预热）
+sample_start: "2008-01-01"      # 样本起点（特征需要约 1 年的滚动窗口预热）
+
+# 样本粒度（2026-12-10 改为日度）：daily = 每个交易日一行，目标是该自然周最后一个交易日的收盘
+# （当天已是本周最后一个交易日就预测下一整周）；weekly = 只用每周最后一个交易日（逐周训练实验仍用它）。
+# 日度时切分里的 embargo_weeks、inner_val_weeks 按 rows_per_week 换算成行数。
+sampling:
+  mode: daily
+  rows_per_week: 5
 
 validation:
   first_test_year: 2013

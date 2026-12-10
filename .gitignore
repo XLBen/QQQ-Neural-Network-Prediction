@@ -1,7 +1,7 @@
 # 密钥（仓库是公开的！）
 .env
 # 数据与运行产物（可重建）
-data/
+/data/
 results/runs/
 results/weekly_last.log
 # Python
@@ -15,3 +15,5 @@ __pycache__/
 # Claude 本地设置
 .claude/settings.local.json
 results/videos/
+results/models/
+results/*.log

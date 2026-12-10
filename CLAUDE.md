@@ -4,9 +4,9 @@
 
 ## 项目一句话
 
-每周五收盘后，用历史数据训练的多任务神经网络预测 QQQ **下一周**的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据每周偏差自我校准。配套 Streamlit 前端：看训练过程、回测评分、本周预测与实际走势的叠加。
+每个交易日收盘后，用历史数据训练的多任务神经网络预测 QQQ 到**本周最后一个交易日**（周五收盘后则是**下一整周**）的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据样本外偏差自我校准。模型每周重训一次，一周内每天用同一个模型。配套 Streamlit 前端：看训练过程、回测评分、每天的预测与实际走势的叠加。
 
-**当前阶段**：P0–P4 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、分组特征含量价、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件、输入闸门 + 隐藏层剪枝的主模型 `mlp_gated`、逐周训练实验与追踪、训练回放视频）。下一步是 P5（冠军/挑战者影子模式、漂移检测）。路线图见 `docs/METHODOLOGY.md` 末尾。
+**当前阶段**：P0–P4 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、分组特征含量价、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件、输入闸门 + 隐藏层剪枝的神经网络 `mlp_gated`，波动率再与 HAR 平均成主模型 `mlp_har`、逐周训练实验与追踪、训练回放视频；P4.7 改为日度样本、每天预测、每周重训）。下一步是 P5（冠军/挑战者影子模式、漂移检测）。路线图见 `docs/METHODOLOGY.md` 末尾。
 
 ## 铁律（违反即视为 bug）
 
@@ -15,9 +15,9 @@
    - 特征函数只能用 `rolling` / `shift(正数)` 等只看过去的运算，**禁止** `shift(负数)`、`center=True`、全样本统计量
 2. **不准打乱时间顺序**做切分；标准化、填补缺失等统计量**只在训练集上拟合**（`models/base.py: Prep`）。
 3. **保留集锁**：`holdout_start`（2024-01-01）以后的周默认不能用于**评估**。确需评估时加 `--unlock-holdout`，并先在 `docs/DECISIONS.md` 登记原因；而且只能打开一次。正式的每周模型可以用全部历史训练。
-4. **预测存档不可修改**：`results/live/<周>/prediction.json`、`fan.json` 写入后不得覆盖或编辑，复盘只能新写 `review.json`。
+4. **预测存档不可修改**：`results/live/<预测日>/prediction.json`、`fan.json` 写入后不得覆盖或编辑，复盘只能新写 `review.json`。
 5. **改模型要用数据说话**：改特征、超参数、模型结构，必须跑 `uv run qqq backtest`，结果自动写入 `results/experiments.csv`，评分卡变好才保留，并在 DECISIONS.md 记一笔。失败的实验也要保留记录。
-6. **每周按钮只能用固定超参数重训**，不得在按钮流程里调参或改结构。
+6. **每天/每周的按钮流程只能用固定超参数重训**，不得在按钮流程里调参或改结构。
 7. 喂给 ACI（以及将来的隐变量 z）的偏差必须是**样本外**偏差（walk-forward 的 OOF 或实盘复盘），不能用训练集上的拟合误差。
 8. **仓库是公开的**：密钥只放 `.env`（已被 gitignore），代码、配置、日志、提交信息里都不能出现密钥。
 
@@ -32,23 +32,26 @@ src/qqqnn/
   config.py         读取配置和 .env，项目里唯一的配置入口
   data/             sources.py（数据源注册表）  store.py（parquet 缓存）  calendar.py（交易日历、周锚点、事件、NYSE 休市规则）
   features/         registry.py（@feature 注册表）  market.py（含量价）  macro.py（含日历）  build.py（周度对齐 → Dataset）
+                    labels.py（特征中文短名，前端表格与视频共用）
   targets.py        下周收益、涨跌、波动率、大跌标签
   validation/       splits.py（滚动前推 + purge/embargo + 保留集锁）  scorecard.py（评分卡 → experiments.csv）
   models/           base.py（接口与注册表）  baselines.py  gbm.py  nn.py（多任务 MLP + 深度集成 + 闸门/剪枝）
                     online.py（逐周训练实验：底模 + 每周热启动微调，只用于实验与视频）
+                    har.py（HAR 波动率模型；主模型 mlp_har = 带闸门的神经网络 + HAR 各占一半的波动）
                     latent.py（隐变量 z：用样本外偏差修正预测，每任务 2 个参数）
   fan/              intraday.py（日内 U 型、FOMC 倍数校准）  simulate.py（蒙特卡洛路径）  aci.py（自适应宽度）
   tracking.py       训练进度 → results/runs/<id>/progress.jsonl、status.json
-  live.py           每周预测存档与复盘 → results/live/<周一>/
+  live.py           每天的预测存档与复盘 → results/live/<预测日>/；每周重训的模型包在 results/models/（不入库）
   pipeline.py       唯一的流程编排处：run_backtest / run_weekly / run_weekly_experiment / 前端用的汇总函数
   viz/video.py      训练回放视频（matplotlib 画帧 → ffmpeg 编码 MP4，横屏/竖屏）
   cli.py            命令行入口
-app/                Streamlit 前端（Home.py + pages/），ui.py 为公共图表与按钮
+app/                Streamlit 前端：Home.py 是入口与分组导航（看预测 / 研究 / 运行），pages/ 下每页一个文件，
+                    ui.py 为公共样式、结论卡片、图表与按钮
 tests/              防泄漏、扇面、ACI、闸门、视频测试
-results/            experiments.csv（入库）  live/（入库）  runs/、videos/（不入库）
+results/            experiments.csv（入库）  live/（入库）  runs/、videos/、models/（不入库）
 ```
 
-数据流：`fetch → data/raw → build_dataset（周度 X/Y）→ walk_forward 回测（OOF）→ ACI 校准 → 正式训练 → 预测 → 扇面 → results/live`
+数据流：`fetch → data/raw → build_dataset（日度 X/Y）→ 每周一次：walk_forward 回测（OOF）→ ACI 校准 → 正式训练 → results/models；每天：预测 → 扇面 → results/live`
 
 ## 前端规则
 
@@ -76,7 +79,8 @@ results/            experiments.csv（入库）  live/（入库）  runs/、vide
 3. 训练循环里用 `tracker.log(kind="epoch", ...)` 记录进度，前端就能画出来
 4. `uv run qqq backtest --model xxx` 对比；要替换主模型时改 `pipeline.MAIN_MODEL` 并登记 DECISIONS.md
 
-**加一个前端图表**：数据计算放在 `src/qqqnn/`，图表放在对应页面或 `app/ui.py`。
+**加一个前端图表**：数据计算放在 `src/qqqnn/`，图表放在对应页面或 `app/ui.py`。新页面要在 `app/Home.py` 的 `st.navigation` 里登记。
+页面写法：先给结论（`ui.card` 大字卡片 + 一句话），再放图，术语和原始表格收进折叠栏；文案说人话，专业名词放「模型成绩单 → 名词解释」。
 
 **改验证切分**：只改 `configs/base.yaml` 的 `validation`；改动后之前的 experiments.csv 结果不再可比，要在 notes 和 DECISIONS.md 里注明。
 
@@ -92,7 +96,10 @@ uv run qqq ablation              # 对照实验 A（市场+宏观）/ B（+政�
 uv run qqq compare-groups --add volume --add calendar   # 特征组对照：基线 / 逐个加入 / 全部加入
 uv run qqq weekly-exp --arm W1G  # 逐周训练实验（W1 微调 / W1G +闸门 / W2 过拟合+污染 / W3 随机标签）
 uv run qqq render --run <id> --format both   # 把逐周实验渲染成训练回放视频（需要 ffmpeg）
-uv run qqq weekly                # 每周流程（等同前端按钮）；--now 2026-12-12T10:00 可模拟时间
+uv run qqq tune-gates --stage select  # 神经元开关比例调参（select → confirm，每段只能跑一次）
+uv run qqq model-card            # 训练一次主模型，写出「网络里都有什么、各占多少」（前端「模型里有什么」页）
+uv run qqq daily                 # 每天流程（等同前端按钮）：复盘 → 本周未训练则重训 → 预测到本周最后一个交易日；--now 可模拟时间
+uv run qqq weekly                # 强制重训一次再预测（等同 daily --retrain）
 uv run qqq app                   # 启动前端 http://localhost:8501
 ```
 

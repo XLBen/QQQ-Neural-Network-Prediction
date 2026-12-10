@@ -2,7 +2,7 @@
 
 run_backtest  滚动前推回测 → 样本外预测（OOF）→ 评分卡 → experiments.csv
 run_ablation  对照实验 A（市场+宏观）/ B（+政策代理）/ C（+隐变量 z）
-run_weekly    拉数据 → 复盘已结束的周 → 回测（为 ACI 提供样本外偏差）→ 正式训练 → 预测 → 扇面 → 存档
+run_daily     每天收盘后：拉数据 → 复盘 → （每周一次 train_bundle：回测 + 正式训练）→ 预测到本周最后一个交易日 → 扇面 → 存档
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from qqqnn.validation.splits import (
     weekly_walk_forward,
 )
 
-MAIN_MODEL = "mlp_gated"
+MAIN_MODEL = "mlp_har"
 BASELINES = ["always_up", "logistic", "gbm"]
 
 
@@ -88,6 +88,8 @@ def _worker_init(cfg: dict, ds: Dataset, run_dir: str | None) -> None:
 def _fit_fold(base_name: str, fold, pool: bool, tag: str) -> pd.DataFrame:
     cfg, ds, tracker = _W["cfg"], _W["ds"], _W["tracker"]
     m = make_model(base_name, cfg)
+    if getattr(m, "uses_context", False):  # 序列模型：需要每周之前若干周的特征（只有特征，没有标签）
+        m.context = pd.concat([ds.X, ds.X_pred])
     m.fit(*_rows(ds, fold.train, pool), *_rows(ds, fold.val, pool), tracker, tag)
     return m.predict(ds.X.loc[fold.test])
 
@@ -241,8 +243,19 @@ def _calibrate(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame) -> dict:
             "M": M, "history": hist}
 
 
-def _fan_inputs(cfg: dict, cutoff: pd.Timestamp, monday: pd.Timestamp) -> dict:
-    """扇面模拟的全部输入（日内占比、隔夜占比、FOMC/CPI 倍数、时间网格、起点价）。只用 cutoff 及之前的数据。"""
+def target_days(cutoff: pd.Timestamp) -> tuple[pd.Timestamp, list[pd.Timestamp]]:
+    """预测日 cutoff 的目标日，以及 (cutoff, 目标日] 之间的交易日（规则日历）。"""
+    end = calendar.target_ends(pd.DatetimeIndex([cutoff])).iloc[0]
+    cal = calendar.rule_trading_days()
+    return end, list(cal[(cal > cutoff) & (cal <= end)])
+
+
+def _fan_inputs(cfg: dict, cutoff: pd.Timestamp, days: list[pd.Timestamp] | None = None) -> dict:
+    """扇面模拟的全部输入（日内占比、隔夜占比、FOMC/CPI 倍数、时间网格、起点价）。只用 cutoff 及之前的数据。
+
+    days：要模拟的交易日（默认 = cutoff 之后到目标日为止）。
+    """
+    days = days or target_days(cutoff)[1]
     f = cfg["fan"]
     daily = store.load(cfg, "yahoo", "QQQ")
     daily = daily[daily.index <= cutoff]
@@ -259,42 +272,41 @@ def _fan_inputs(cfg: dict, cutoff: pd.Timestamp, monday: pd.Timestamp) -> dict:
     s_on = intraday.overnight_share(daily, cutoff, f["overnight_lookback_years"])
     cpi_mult, cpi_n = intraday.gap_multiplier(daily, cutoff, calendar.cpi_days(), f["cpi_multiplier_fallback"],
                                               f["cpi_lookback_years"])
-    grid = simulate.week_grid(monday)
+    grid = simulate.days_grid(days)
+    profile = intraday.drift_profile(bars, daily, cutoff, fomc, calendar.cpi_days())
     return {"S0": S0, "grid": grid, "shares": simulate.step_shares(grid, shares_slot, s_on, fomc_mult, cpi_mult),
+            "base": simulate.base_drift(grid, profile), "profile": profile,
             "meta": dict(overnight_share=s_on, slot_shares=np.round(shares_slot, 5).tolist(),
                          fomc_multiplier=fomc_mult, fomc_events=fomc_n, cpi_multiplier=cpi_mult, cpi_events=cpi_n)}
 
 
-def _paths(cfg: dict, inp: dict, p_up: float, vol: float, kappa: float, s_res: float, S0: float) -> np.ndarray:
+def _paths(cfg: dict, inp: dict, p_up: float, vol: float, kappa: float, s_res: float, S0: float,
+           base: np.ndarray | None = None) -> np.ndarray:
     f = cfg["fan"]
-    return simulate.simulate_paths(S0, p_up, vol, kappa, s_res, inp["shares"], f["student_t_df"], f["n_paths"])
+    return simulate.simulate_paths(S0, p_up, vol, kappa, s_res, inp["shares"], f["student_t_df"], f["n_paths"],
+                                   base=base)
 
 
-def _fan(cfg: dict, ds: Dataset, monday: pd.Timestamp, pred: pd.Series, cal: dict) -> tuple[dict, float]:
+def _profile_summary(profile: dict) -> dict:
+    """漂移形状各成分（基点、t 值、保留了多少），存进扇面供前端解释。"""
+    def one(x: dict) -> dict:
+        return {"bp": round(x["mean"] * 1e4, 2), "t": round(x["t"], 2), "kept_bp": round(x["kept"] * 1e4, 2)}
+    return {"overnight": one(profile["overnight"]), "buckets": {k: one(v) for k, v in profile["buckets"].items()},
+            "weekday": [one(w) for w in profile["weekday"]], "cpi_gap": one(profile["cpi_gap"]),
+            "fomc_pre": one(profile["fomc_pre"])}
+
+
+def _fan(cfg: dict, cutoff: pd.Timestamp, pred: pd.Series, cal: dict) -> tuple[dict, float]:
     f = cfg["fan"]
-    inp = _fan_inputs(cfg, ds.pred_anchor, monday)
+    inp = _fan_inputs(cfg, cutoff)
     S0 = inp["S0"]
-    paths = _paths(cfg, inp, pred["p_up"], pred["vol"], cal["kappa"], cal["s_res"], S0)
+    paths = _paths(cfg, inp, pred["p_up"], pred["vol"], cal["kappa"], cal["s_res"], S0, base=inp["base"])
     fan = simulate.fan_summary(inp["grid"], paths, f["quantiles"], f["n_sample_paths"])
-    fan.update(S0=S0, scenarios=simulate.scenarios(paths, S0), **inp["meta"])
+    expected = simulate.expected_path(S0, pred["p_up"], pred["vol"], cal["kappa"], inp["shares"], inp["base"])
+    fan.update(S0=S0, scenarios=simulate.scenarios(paths, S0), **inp["meta"],
+               expected=np.round(expected, 3).tolist(), typical=np.round(simulate.typical_path(paths), 3).tolist(),
+               drift_profile=_profile_summary(inp["profile"]))
     return fan, S0
-
-
-def backfill_scenario(cfg: dict, monday: pd.Timestamp) -> dict | None:
-    """给早于「情景收束」功能的存档周补算情景，写入新文件 scenario.json。
-
-    只用存档里的预测参数和截止日之前的数据，确定性地重新模拟；prediction.json、fan.json 不动。
-    """
-    w = live.load_week(cfg, monday)
-    p = w["prediction"]
-    if p is None or (w["fan"] or {}).get("scenarios") or live.week_scenario(cfg, monday) is not None:
-        return None
-    inp = _fan_inputs(cfg, pd.Timestamp(p["cutoff"]), pd.Timestamp(monday))
-    paths = _paths(cfg, inp, p["p_up"], p["vol"], p["kappa"], p["s_res"], p["S0"])
-    sc = simulate.scenarios(paths, p["S0"])
-    sc["backfilled"] = True
-    live.save_scenario(cfg, monday, sc)
-    return sc
 
 
 def _apply_latent(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame, raw: pd.Series) -> tuple[pd.Series, dict]:
@@ -310,112 +322,132 @@ def _apply_latent(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame, raw: pd.Series)
     return fixed, info
 
 
-def main_track_record(cfg: dict) -> dict | None:
-    """主模型最近一次全量回测的方向命中率（情景收束的历史可信度），供前端展示。"""
-    f = path(cfg, "results") / "experiments.csv"
-    if not f.exists():
-        return None
-    df = pd.read_csv(f)
-    if "dir_hit" not in df:
-        return None
-    df = df[df["model"].isin([MAIN_MODEL, MAIN_MODEL + "[pool]"]) & df["dir_hit"].notna()]
-    if df.empty:
-        return None
-    r = df.iloc[-1]
-    return {"model": r["model"], "period": r["period"], "n_weeks": int(r["n_weeks"]),
-            "dir_hit": float(r["dir_hit"]), "dir_hit_base": float(r["dir_hit_base"])}
-
-
-def backfill_all(cfg: dict, tracker=None) -> int:
-    """给所有缺少情景的存档周补算 scenario.json。"""
-    n = 0
-    for monday in live.list_weeks(cfg):
-        if backfill_scenario(cfg, monday) is not None:
-            n += 1
-            if tracker is not None:
-                tracker.message(f"补算 {monday.date()} 这一周的情景收束（只用当时的存档参数）")
-    return n
-
-
-def review_completed(cfg: dict, now: datetime, tracker) -> list[dict]:
+def review_completed(cfg: dict, tracker) -> list[dict]:
     qqq = store.load(cfg, "yahoo", "QQQ")
-    anchors = calendar.complete_week_anchors(qqq.index, now)
+    bars = load_intraday(cfg)
     out = []
-    for monday in live.list_weeks(cfg):
-        r = live.review_week(cfg, monday, qqq["Adj Close"], anchors, load_intraday(cfg))
+    for day in live.list_days(cfg):
+        r = live.review_day(cfg, day, qqq["Adj Close"], bars)
         if r:
-            tracker.message(f"复盘 {monday.date()} 这一周：实际 {r['actual_return']:+.2%}，"
-                            f"{'落在' if r['in_weekly_80'] else '跑出'} 80% 区间")
+            tracker.message(f"复盘 {day.date()} 的预测（目标 {r['target']}）：实际 {r['actual_return']:+.2%}，"
+                            f"{'落在' if r['in_band80'] else '跑出'} 80% 区间")
             out.append(r)
     return out
 
 
-def run_weekly(cfg: dict, now: datetime | None = None, fetch: bool = True) -> str:
+# —— 每周重训一次、每天预测 ——
+# 模型包（主模型 + 基准模型 + 样本外预测 + ACI 校准）存在 results/models/<训练截止日>/bundle.pkl（不入库）。
+
+def _models_dir(cfg: dict) -> Path:
+    return path(cfg, "results") / "models"
+
+
+def latest_bundle(cfg: dict) -> dict | None:
+    import pickle
+
+    files = sorted(_models_dir(cfg).glob("*/bundle.pkl"))
+    if not files:
+        return None
+    with files[-1].open("rb") as fh:
+        return pickle.load(fh)
+
+
+def train_bundle(cfg: dict, ds: Dataset, tracker) -> dict:
+    """每周一次：滚动前推回测（样本外预测 → 隐变量 z 参数、ACI 校准），再用全部历史训练正式模型。固定超参数（铁律 6）。"""
+    import pickle
+
+    tracker.message(f"每周重训：训练截止 {ds.pred_anchor.date()} 收盘；样本 {len(ds.X)} 天，特征 {ds.X.shape[1]} 个")
+    oofs = run_backtest(cfg, [MAIN_MODEL, *BASELINES], SubTracker(tracker, 0.0, 0.85), ds, notes="weekly-retrain")
+    lcfg = cfg["models"]["latent"]
+    oof_main = oofs[MAIN_MODEL]
+    if lcfg["enabled"]:
+        oof_main, _ = latent.nested_correct(oof_main, ds.Y, lcfg)  # ACI 要用修正后的样本外预测
+    cal = _calibrate(cfg, oof_main, ds.Y)
+    cal["history"].to_parquet(tracker.dir / "aci_history.parquet")
+    tracker.message(f"ACI：原始 80% 区间覆盖率 {cal['raw_coverage']:.1%}，校准后 {cal['aci_coverage']:.1%}，"
+                    f"宽度系数 κ={cal['kappa']:.2f}")
+    tracker.status(stage="正式训练（全部历史）", progress=0.9, **data_range(cfg, ds, True),
+                   data_cursor=str(ds.Y.index[-1].date()))
+    fold = live_fold(ds.Y, ds.pred_anchor, cfg)
+    pool = _pool(cfg, None)
+    models = {}
+    for name in [MAIN_MODEL, *BASELINES]:
+        m = make_model(name, cfg)
+        m.fit(*_rows(ds, fold.train, pool), *_rows(ds, fold.val, pool), tracker, "live")
+        models[name] = m
+    save_model_card(cfg, models[MAIN_MODEL], ds.X.loc[fold.train], tracker.dir / "model_card.json")
+    bundle = {"cutoff": ds.pred_anchor, "run_id": tracker.run_id, "trained_at": datetime.now().isoformat("seconds"),
+              "models": models, "oof_main": oofs[MAIN_MODEL], "Y": ds.Y,
+              "cal": {k: v for k, v in cal.items() if k != "history"}}
+    d = _models_dir(cfg) / str(ds.pred_anchor.date())
+    d.mkdir(parents=True, exist_ok=True)
+    with (d / "bundle.pkl").open("wb") as fh:
+        pickle.dump(bundle, fh)
+    return bundle
+
+
+def forecast_status(cfg: dict, now: datetime | None = None) -> dict:
+    """前端按钮用：最近一个已收盘的交易日、它的目标日、是否已有预测、本周模型是否已训练好。"""
     now = now or calendar.now_ny()
-    tracker = Tracker(cfg, "weekly")
+    cal = calendar.rule_trading_days()
+    day = calendar.complete_trading_days(cal[cal <= pd.Timestamp(now).normalize()], now)[-1]
+    target, _ = target_days(day)
+    week_anchor = calendar.complete_week_anchors(cal[cal <= day], now)[-1]
+    files = sorted(_models_dir(cfg).glob("*/bundle.pkl"))
+    ready = bool(files) and pd.Timestamp(files[-1].parent.name) >= week_anchor
+    return {"day": day, "target": target, "exists": live.exists(cfg, day), "model_ready": ready}
+
+
+def run_daily(cfg: dict, now: datetime | None = None, fetch: bool = True, retrain: bool = False) -> str:
+    """每天收盘后：更新数据 → 复盘 → （每周一次）重训 → 预测到本周最后一个交易日 → 存档。"""
+    now = now or calendar.now_ny()
+    tracker = Tracker(cfg, "daily")
     try:
         if fetch:
             tracker.status(stage="下载数据", progress=0.0)
             fetch_all(cfg, tracker.message)
-        backfill_all(cfg, tracker)
-        review_completed(cfg, now, tracker)
+        review_completed(cfg, tracker)
         ds = build_dataset(cfg, now)
-        expected_anchor, monday = calendar.target_week(now)
-        if ds.pred_anchor != expected_anchor:
-            raise RuntimeError(f"数据只更新到 {ds.pred_anchor.date()}，而上一个交易周应结束于 "
-                               f"{expected_anchor.date()}；请稍后数据源更新后再试")
-        tracker.status(cutoff=str(ds.pred_anchor.date()), target_week=str(monday.date()))
-        if live.exists(cfg, monday):
-            tracker.message(f"{monday.date()} 这一周的预测已存在，无需重复训练")
+        cal_days = calendar.rule_trading_days()
+        expected = calendar.complete_trading_days(cal_days[cal_days <= pd.Timestamp(now).normalize()], now)[-1]
+        if ds.pred_anchor != expected:
+            raise RuntimeError(f"数据只更新到 {ds.pred_anchor.date()}，而最近一个已收盘的交易日是 {expected.date()}；"
+                               "请稍后数据源更新后再试")
+        target, days = target_days(ds.pred_anchor)
+        tracker.status(cutoff=str(ds.pred_anchor.date()), target=str(target.date()))
+        if live.exists(cfg, ds.pred_anchor):
+            tracker.message(f"{ds.pred_anchor.date()} 的预测已存在")
             tracker.close(ok=True)
             return tracker.run_id
-        tracker.message(f"训练截止 {ds.pred_anchor.date()} 收盘，预测 {monday.date()} 这一周；"
-                        f"样本 {len(ds.X)} 周，特征 {ds.X.shape[1]} 个")
-        oofs = run_backtest(cfg, [MAIN_MODEL, *BASELINES], tracker, ds, notes="weekly")
-        lcfg = cfg["models"]["latent"]
-        oof_main = oofs[MAIN_MODEL]
-        if lcfg["enabled"]:
-            # ACI 要用「修正后」的样本外预测，才与实际发布的预测一致
-            oof_main, _ = latent.nested_correct(oof_main, ds.Y, lcfg)
-        cal = _calibrate(cfg, oof_main, ds.Y)
-        cal["history"].to_parquet(tracker.dir / "aci_history.parquet")
-        tracker.message(f"ACI：原始 80% 区间覆盖率 {cal['raw_coverage']:.1%}，校准后 {cal['aci_coverage']:.1%}，"
-                        f"宽度系数 κ={cal['kappa']:.2f}")
-
-        tracker.status(stage="正式训练（全部历史）", progress=0.95, **data_range(cfg, ds, True),
-                       data_cursor=str(ds.Y.index[-1].date()))
-        fold = live_fold(ds.Y, ds.pred_anchor, cfg)
-        pool = _pool(cfg, None)
-        preds = {}
-        for name in [MAIN_MODEL, *BASELINES]:
-            m = make_model(name, cfg)
-            m.fit(*_rows(ds, fold.train, pool), *_rows(ds, fold.val, pool), tracker, "live")
-            preds[name] = m.predict(ds.X_pred).iloc[0]
+        week_anchor = calendar.complete_week_anchors(ds.X.index.union(ds.X_pred.index), now)[-1]
+        bundle = None if retrain else latest_bundle(cfg)
+        if bundle is None or bundle["cutoff"] < week_anchor:
+            bundle = train_bundle(cfg, ds, tracker)
+        else:
+            tracker.message(f"本周模型已训练（截止 {bundle['cutoff'].date()}），直接预测")
+        models, cal = bundle["models"], bundle["cal"]
+        preds = {k: m.predict(ds.X_pred).iloc[0] for k, m in models.items()}
         raw = preds[MAIN_MODEL]
         p, latent_info = raw, None
-        if lcfg["enabled"]:
-            p, latent_info = _apply_latent(cfg, oofs[MAIN_MODEL], ds.Y, raw)
-            tracker.message(f"隐变量 z：{latent_info['z']}，上涨概率 {raw['p_up']:.1%} → {p['p_up']:.1%}，"
-                            f"波动 {raw['vol']:.2%} → {p['vol']:.2%}")
-
+        if cfg["models"]["latent"]["enabled"]:
+            p, latent_info = _apply_latent(cfg, bundle["oof_main"], bundle["Y"], raw)
         tracker.status(stage="生成扇面", progress=0.98)
-        fan, S0 = _fan(cfg, ds, monday, p, cal)
+        fan, S0 = _fan(cfg, ds.pred_anchor, p, cal)
         lo, hi = aci.band(p["p_up"], p["vol"], 1 - cfg["fan"]["target_coverage"], cal["M"], cal["kappa"])
         prediction = {
-            "week": str(monday.date()), "cutoff": str(ds.pred_anchor.date()),
-            "created_at": datetime.now().isoformat(timespec="seconds"), "run_id": tracker.run_id,
-            "model": MAIN_MODEL, "p_up": float(p["p_up"]), "p_crash": float(p["p_crash"]),
-            "vol": float(p["vol"]), "p_up_std": float(p["p_up_std"]), "S0": S0,
-            "kappa": cal["kappa"], "alpha": cal["alpha"], "s_res": cal["s_res"],
-            "weekly_band80": [float(lo), float(hi)],
-            "raw": {c: float(raw[c]) for c in ("p_up", "p_crash", "vol")},
-            "latent": latent_info,
+            "day": str(ds.pred_anchor.date()), "cutoff": str(ds.pred_anchor.date()), "target": str(target.date()),
+            "h": len(days), "created_at": datetime.now().isoformat(timespec="seconds"), "run_id": tracker.run_id,
+            "model_run": bundle["run_id"], "model_cutoff": str(bundle["cutoff"].date()), "model": MAIN_MODEL,
+            "p_up": float(p["p_up"]), "p_crash": float(p["p_crash"]), "vol": float(p["vol"]),
+            "p_up_std": float(p["p_up_std"]), "S0": S0,
+            "kappa": cal["kappa"], "alpha": cal["alpha"], "s_res": cal["s_res"], "band80": [float(lo), float(hi)],
+            "raw": {c: float(raw[c]) for c in ("p_up", "p_crash", "vol")}, "latent": latent_info,
             "baselines": {k: {c: float(v[c]) for c in ("p_up", "p_crash", "vol")} for k, v in preds.items()},
             "features": {k: (None if pd.isna(v) else float(v)) for k, v in ds.X_pred.iloc[0].items()},
         }
-        live.save_prediction(cfg, monday, prediction, fan)
-        tracker.message(f"✅ 已存档 {monday.date()} 这一周：上涨概率 {p['p_up']:.1%}，"
-                        f"预测波动 {p['vol']:.2%}，大跌概率 {p['p_crash']:.1%}")
+        live.save_prediction(cfg, ds.pred_anchor, prediction, fan)
+        tracker.message(f"✅ 已存档 {ds.pred_anchor.date()} 收盘后的预测（目标 {target.date()} 收盘，{len(days)} 个交易日）："
+                        f"上涨概率 {p['p_up']:.1%}，波动 {p['vol']:.2%}，大跌概率 {p['p_crash']:.1%}")
         tracker.close(ok=True)
     except Exception as e:
         tracker.message(f"❌ 失败：{e!r}")
@@ -587,7 +619,7 @@ def run_weekly_experiment(cfg: dict, arm: str, tracker, now: datetime, notes: st
 
     if arm not in ONLINE_ARMS:
         raise ValueError(f"未知实验组 {arm}，可选：{list(ONLINE_ARMS)}")
-    ds = build_dataset(cfg, now)
+    ds = build_dataset(cfg, now, mode="weekly")  # 逐周训练实验与视频按周推进
     v = cfg["validation"]
     pollute = ONLINE_ARMS[arm]["pollute"]
     noise_x, flip_p = _select_pollution(cfg, ds, SubTracker(tracker, 0.0, 0.35)) if pollute else (0.0, 0.0)
@@ -627,15 +659,23 @@ def list_experiment_runs(cfg: dict) -> list[dict]:
 
 
 def prediction_context(cfg: dict, pred: dict) -> dict[str, float]:
-    """本周预测在历史样本外预测中的分位（0–1），例如波动率 0.93 = 高于 93% 的历史周。"""
+    """这份预测在历史样本外预测中的分位（0–1），例如波动率 0.93 = 高于 93% 的历史同类预测。
+
+    日度样本时只和「目标期同样长」（剩余交易日相同）的历史预测比，否则 1 天和 5 天的波动没法比。
+    """
     from qqqnn.tracking import list_runs
 
-    for d in list_runs(cfg):
-        for name in (MAIN_MODEL + "[pool]", MAIN_MODEL):
-            f = d / f"oof_{name}.parquet"
-            if f.exists():
-                o = pd.read_parquet(f)
-                return {k: float((o[k] < pred[k]).mean()) for k in ("p_up", "vol", "p_crash") if k in pred}
+    models = list(dict.fromkeys(m for m in (pred.get("model"), MAIN_MODEL) if m))  # 先用这周存档时的模型
+    for model in models:
+        for d in list_runs(cfg):
+            for name in (model + "[pool]", model, model + "[C]", model + "[B]"):
+                f = d / f"oof_{name}.parquet"
+                if f.exists():
+                    o = pd.read_parquet(f)
+                    if pred.get("h"):
+                        h = calendar.days_in_window(o.index, calendar.target_ends(o.index))
+                        o = o[h.to_numpy() == pred["h"]] if (h == pred["h"]).sum() >= 50 else o
+                    return {k: float((o[k] < pred[k]).mean()) for k in ("p_up", "vol", "p_crash") if k in pred}
     return {}
 
 
@@ -664,3 +704,280 @@ def list_videos(cfg: dict, run_id: str | None = None) -> list:
         return []
     vids = sorted(d.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
     return [v for v in vids if run_id is None or v.name.startswith(run_id)]
+
+
+# —— 前端用的汇总（只读） ——
+
+def feature_table(cfg: dict, features: dict[str, float]) -> pd.DataFrame:
+    """预测存档里的特征快照 → 中文名、所属组、说明、数值。"""
+    from qqqnn.features import labels
+    from qqqnn.features.registry import FEATURES
+
+    group_of = {f: g for g, fs in cfg["features"]["groups"].items() for f in fs}
+    rows = []
+    for name, v in features.items():
+        c = labels.canonical(name)
+        rows.append({"特征": labels.label(name), "组": GROUP_NAMES.get(group_of.get(c, ""), "其他"),
+                     "说明": FEATURES[c].description if c in FEATURES else "", "数值": v})
+    return pd.DataFrame(rows)
+
+
+GROUP_NAMES = {"market": "市场", "macro": "宏观", "policy": "政策与日程", "volume": "量价", "calendar": "日历",
+               "har": "HAR 波动", "rv5": "5 分钟波动"}
+
+
+# —— 模型结构卡片：网络里都有什么、各占多少（前端「模型里有什么」页用）——
+
+def save_model_card(cfg: dict, model, X: pd.DataFrame, path) -> dict | None:
+    """把主模型的结构写成 JSON。只有带 anatomy() 的模型（神经网络系列）才写。"""
+    import json
+
+    if not hasattr(model, "anatomy"):
+        return None
+    card = {"model": MAIN_MODEL, "created_at": datetime.now().isoformat(timespec="seconds"),
+            "train_start": str(X.index[0].date()), "train_end": str(X.index[-1].date()), **model.anatomy(X)}
+    path.write_text(json.dumps(card, ensure_ascii=False, indent=1), encoding="utf-8")
+    return card
+
+
+def fit_model_card(cfg: dict, tracker, now: datetime | None = None) -> dict | None:
+    """用每周流程同样的数据和固定超参数训练一次主模型，只为写出结构卡片（不做预测、不存档）。"""
+    ds = build_dataset(cfg, now or calendar.now_ny())
+    fold = live_fold(ds.Y, ds.pred_anchor, cfg)
+    pool = _pool(cfg, None)
+    tracker.status(stage="训练主模型（只为查看结构）", progress=0.1, **data_range(cfg, ds, True))
+    m = make_model(MAIN_MODEL, cfg)
+    m.fit(*_rows(ds, fold.train, pool), *_rows(ds, fold.val, pool), tracker, "card")
+    return save_model_card(cfg, m, ds.X.loc[fold.train], tracker.dir / "model_card.json")
+
+
+def latest_model_card(cfg: dict) -> dict | None:
+    """最近一次写出的结构卡片（每周训练或 `qqq model-card` 都会写）。"""
+    import json
+
+    cards = sorted((path(cfg, "results") / "runs").glob("*/model_card.json"))
+    if not cards:
+        return None
+    card = json.loads(cards[-1].read_text(encoding="utf-8"))
+    card["run_id"] = cards[-1].parent.name
+    return card
+
+
+def model_card_tables(cfg: dict, card: dict) -> dict[str, pd.DataFrame]:
+    """结构卡片 → 前端表格：输入特征、按组汇总、隐藏神经元、HAR 系数。占比都是 0–1 的小数。"""
+    from qqqnn.features import labels
+    from qqqnn.features.registry import FEATURES
+
+    group_of = {c: g for g, cs in cfg["features"]["groups"].items() for c in cs}
+    heads = card["heads"]
+    inp = pd.DataFrame(card["inputs"])
+    inp["综合"] = inp[heads].mean(axis=1)
+    inp.insert(0, "特征", inp["feature"].map(labels.label))
+    inp.insert(1, "组", inp["feature"].map(lambda c: GROUP_NAMES.get(group_of.get(labels.canonical(c), ""), "其他")))
+    inp["说明"] = inp["feature"].map(lambda c: FEATURES[c].description if c in FEATURES else "")
+    inp = inp.rename(columns={"gate": "闸门"}).sort_values("综合", ascending=False).reset_index(drop=True)
+    groups = (inp.groupby("组")[[*heads, "综合"]].sum().assign(特征数=inp.groupby("组").size())
+              .sort_values("综合", ascending=False))
+    rows = []
+    for n in card["neurons"]:
+        row = {"层": f"第 {n['layer']} 层", "编号": n["id"], "激活率": n["active_rate"],
+               "主要看": "、".join(f"{labels.label(c)} {w:.0%}" for c, w in n["top"])}
+        if n.get("serves"):
+            row["主要服务"] = max(n["serves"], key=n["serves"].get)
+            row.update({f"给{h}": v for h, v in n["serves"].items()})
+        rows.append(row)
+    out = {"inputs": inp, "groups": groups, "neurons": pd.DataFrame(rows)}
+    if card.get("har"):
+        coef = pd.Series(card["har"]["coef"])
+        out["har"] = pd.DataFrame({"分量": [labels.label(c) for c in coef.index], "系数": coef.to_numpy(),
+                                   "占比": (coef.abs() / coef.abs().sum()).to_numpy()})
+    return out
+
+
+def scorecard_summary(cfg: dict) -> dict | None:
+    """正式配置（主模型 + 联合训练 + 隐变量 z）的最近一次样本外成绩，以及几个基准，给前端「成绩单」用。"""
+    f = path(cfg, "results") / "experiments.csv"
+    if not f.exists():
+        return None
+    df = pd.read_csv(f)
+    if "dir_hit_wk" in df and df["dir_hit_wk"].notna().any():
+        df = df[df["dir_hit_wk"].notna()]  # 只看日度样本以后的记录（之前的周度结果不可比）
+    main = None
+    for name in (MAIN_MODEL + "[C]", MAIN_MODEL + "[pool]", MAIN_MODEL):
+        rows = df[df["model"] == name]
+        if len(rows):
+            main = rows.iloc[-1]
+            break
+    if main is None:
+        return None
+
+    def weekly_view(r: dict) -> dict:
+        """日度样本：命中率换成「周五 → 下周五」互不重叠的自然周，和永远猜涨公平比较；n_weeks 换成周数。"""
+        if pd.isna(r.get("dir_hit_wk", np.nan)):
+            return r
+        n = r.get("n_wk")
+        return {**r, "dir_hit_all": r["dir_hit"], "n_days": r["n_weeks"], "dir_hit": r["dir_hit_wk"],
+                "dir_hit_base": r["dir_hit_base_wk"],
+                "n_weeks": int(n) if pd.notna(n) and n else int(r["n_weeks"] // 5)}
+
+    base = {}
+    for name in ("always_up[pool]", "logistic[pool]", "gbm[pool]", "always_up", "logistic", "gbm"):
+        rows = df[df["model"] == name]
+        key = name.split("[")[0]
+        if len(rows) and key not in base:
+            base[key] = weekly_view(rows.iloc[-1].to_dict())
+    return {"main": weekly_view(main.to_dict()), "baselines": base}
+
+
+def report_data(cfg: dict) -> dict:
+    """「模型成绩单」页需要的全部数据：主模型与基准的样本外预测、区间自我校正历史、对照实验。"""
+    from qqqnn.tracking import list_runs
+
+    runs = list_runs(cfg)
+    out: dict = {"summary": scorecard_summary(cfg), "oofs": {}, "aci": None, "ablation": None}
+    names = {MAIN_MODEL + "[C]": "神经网络（正式配置）", MAIN_MODEL + "[pool]": "神经网络（正式配置）",
+             "logistic[pool]": "逻辑回归", "gbm[pool]": "梯度提升树", "always_up[pool]": "永远猜涨",
+             "logistic": "逻辑回归", "gbm": "梯度提升树", "always_up": "永远猜涨"}
+    for d in runs:
+        for f in d.glob("oof_*.parquet"):
+            name = f.stem.removeprefix("oof_")
+            label = names.get(name)
+            if label and label not in out["oofs"]:
+                out["oofs"][label] = pd.read_parquet(f)
+        if out["aci"] is None and (d / "aci_history.parquet").exists():
+            out["aci"] = (d.name, pd.read_parquet(d / "aci_history.parquet"))
+        if out["ablation"] is None and (d / "latent_z.parquet").exists():
+            out["ablation"] = {"run": d.name, "z": pd.read_parquet(d / "latent_z.parquet"),
+                               "params": pd.read_parquet(d / "latent_params.parquet")
+                               if (d / "latent_params.parquet").exists() else None}
+    f = path(cfg, "results") / "experiments.csv"
+    out["experiments"] = pd.read_csv(f) if f.exists() else None
+    return out
+
+
+def data_status(cfg: dict, today: pd.Timestamp | None = None) -> pd.DataFrame:
+    """本地缓存的每个数据序列：起止日期、行数、落后几个交易日、是否需要更新。"""
+    today = (today or pd.Timestamp.now()).normalize()
+    source_names = {"yahoo": "Yahoo 日线", "fred": "FRED 宏观", "intraday": "5 分钟 K 线", "alpaca": "Alpaca"}
+    # 宏观数据按月/按周公布，落后一段时间是正常的
+    allowed = {"fred": 45}
+    rows = []
+    for f in sorted(path(cfg, "data_raw").glob("*/*.parquet")):
+        idx = pd.read_parquet(f).index
+        if len(idx) == 0:
+            continue
+        last = pd.Timestamp(idx.max()).normalize()
+        lag = max(len(pd.bdate_range(last, today)) - 1, 0)
+        limit = allowed.get(f.parent.name, 3)
+        rows.append({"来源": source_names.get(f.parent.name, f.parent.name), "序列": f.stem, "行数": len(idx),
+                     "起始": str(pd.Timestamp(idx.min()).date()), "最新": str(last.date()),
+                     "落后（交易日）": lag, "状态": "✅ 最新" if lag <= limit else "⚠️ 需要更新"})
+    return pd.DataFrame(rows)
+
+
+# —— 神经元开关比例调参（2026-12-10 预先登记，见 DECISIONS.md）——
+# 主模型的输入闸门 L1 强度（越大关掉的输入越多）× 隐藏层剪枝阈值（越大剪掉的神经元越多）。
+# 选择期 2013–2018 选出冠军，确认期 2019–2023 只跑「冠军 + 现行配置」各一次；保留集不动。
+
+GATE_GRID = [(l1, th) for l1 in (0.01, 0.05, 0.2) for th in (0.05, 0.1, 0.25)]
+GATE_CURRENT = (0.05, 0.1)
+GATE_STAGES = {"select": (2013, 2018), "confirm": (2019, 2023)}
+
+
+def _gate_cfg(cfg: dict, l1: float, th: float, years: tuple[int, int]) -> dict:
+    import copy
+
+    c = copy.deepcopy(cfg)
+    c["models"]["mlp"]["gates"].update(l1_input=l1, l1_hidden=l1, prune_threshold=th)
+    c["validation"].update(first_test_year=years[0], last_test_year=years[1])
+    return c
+
+
+def _gate_tag(l1: float, th: float) -> str:
+    return f"[l1={l1:g},剪={th:g}]"
+
+
+def _active_share(run_dir: Path, tag: str, sizes: list[int]) -> list[float]:
+    """从训练日志里读出该配置每层平均还开着的神经元比例（各折、各种子平均）。"""
+    import json
+
+    acts = []
+    for line in (run_dir / "progress.jsonl").read_text(encoding="utf-8").splitlines():
+        e = json.loads(line)
+        if e.get("kind") == "seed_done" and str(e.get("fold", "")).endswith(tag) and e.get("active"):
+            acts.append(e["active"])
+    if not acts:
+        return []
+    return [round(float(np.mean([a[i] for a in acts])) / n, 3) for i, n in enumerate(sizes)]
+
+
+def run_gate_tuning(cfg: dict, tracker, stage: str, now: datetime | None = None) -> dict:
+    """stage = select：9 个组合在选择期各跑一次；confirm：冠军与现行配置在确认期各跑一次。每段只能跑一次。"""
+    import json
+
+    f = path(cfg, "results") / "gate_tuning.json"
+    rec = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    if stage in rec:
+        raise RuntimeError(f"{stage} 阶段已经跑过（{f}），按预先登记的规则不能重跑")
+    if stage == "confirm" and "select" not in rec:
+        raise RuntimeError("先跑 select")
+    years = GATE_STAGES[stage]
+    ds = build_dataset(cfg, now or calendar.now_ny())
+    grid = GATE_GRID if stage == "select" else list(dict.fromkeys([tuple(rec["select"]["champion"]), GATE_CURRENT]))
+    sizes = cfg["models"]["mlp"]["hidden"]
+    rows = []
+    for k, (l1, th) in enumerate(grid):
+        sub = SubTracker(tracker, k / len(grid), (k + 1) / len(grid))
+        tag = _gate_tag(l1, th)
+        c = _gate_cfg(cfg, l1, th, years)
+        names = [MAIN_MODEL] + (["always_up"] if k == 0 else [])
+        oofs = run_backtest(c, names, sub, ds, notes=f"神经元开关调参 {stage} {tag}", suffix=tag)
+        m = scorecard.score(oofs[MAIN_MODEL + tag], ds.Y, cfg["strategy"]["cost_bps"])
+        rows.append({"l1": l1, "prune": th, "current": (l1, th) == GATE_CURRENT,
+                     "active_share": _active_share(tracker.dir, tag, sizes),
+                     **{key: (None if pd.isna(m[key]) else float(m[key])) for key in
+                        ("dir_hit_wk", "dir_hit_base_wk", "dir_pvalue", "auc_up_wk", "auc_up", "brier_skill",
+                         "vol_mae_log", "auc_crash", "n_wk")}})
+        tracker.message(f"{tag}：整周命中 {m['dir_hit_wk']:.1%}（永远猜涨 {m['dir_hit_base_wk']:.1%}，"
+                        f"p={m['dir_pvalue']:.3f}），波动误差 {m['vol_mae_log']:.3f}，大跌 AUC {m['auc_crash']:.3f}")
+    out = {"years": list(years), "run_id": tracker.run_id, "rows": rows}
+    if stage == "select":
+        # 冠军：整周方向命中率最高；并列时看全部样本的 Brier 技能。波动与大跌不能比现行配置明显变差。
+        cur = next(r for r in rows if r["current"])
+        ok = [r for r in rows if r["vol_mae_log"] <= cur["vol_mae_log"] + 0.01
+              and r["auc_crash"] >= cur["auc_crash"] - 0.02]
+        best = max(ok, key=lambda r: (round(r["dir_hit_wk"], 4), r["brier_skill"]))
+        out["champion"] = [best["l1"], best["prune"]]
+    else:
+        champ = next(r for r in rows if [r["l1"], r["prune"]] == rec["select"]["champion"])
+        cur = next(r for r in rows if r["current"])
+        out["passed"] = bool(champ["dir_hit_wk"] > champ["dir_hit_base_wk"]
+                             and champ["dir_hit_wk"] >= cur["dir_hit_wk"]
+                             and champ["vol_mae_log"] <= cur["vol_mae_log"] + 0.01
+                             and champ["auc_crash"] >= cur["auc_crash"] - 0.02)
+    rec[stage] = out
+    f.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
+def gate_tuning(cfg: dict) -> dict | None:
+    """前端用：读取神经元开关调参的记录。"""
+    import json
+
+    f = path(cfg, "results") / "gate_tuning.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+
+
+# —— 方向攻关实验（2026-12-10，已结束；候选模型代码已删除，只保留结果读取）——
+
+DIR_NAMES = {"always_up": "永远猜涨", "mlp_har": "当时的主模型", "D1": "只学方向的网络", "D2": "文献变量逻辑回归",
+             "D3": "回归收益再取符号", "D4": "浅层梯度提升树", "D5": "GRU 序列模型",
+             "D6": "趋势过滤：200 日线上方猜涨，否则听 D1", "D7": "D1–D5 的上涨概率平均"}
+
+
+def direction_study(cfg: dict) -> dict | None:
+    """前端用：读取方向攻关实验的记录。"""
+    import json
+
+    f = path(cfg, "results") / "direction_study.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None

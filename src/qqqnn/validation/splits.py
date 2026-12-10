@@ -37,8 +37,14 @@ def _train_val(next_anchor: pd.Series, before: pd.Timestamp, embargo: int, inner
     return train, val
 
 
+def rows_per_week(Y: pd.DataFrame) -> int:
+    """日度样本（Y 里有目标期长度 h）每周约 5 行，embargo、验证集长度按行数换算；周度样本为 1。"""
+    return 5 if "h" in Y.columns else 1
+
+
 def walk_forward(Y: pd.DataFrame, cfg: dict, unlock_holdout: bool = False) -> list[Fold]:
     v = cfg["validation"]
+    k = rows_per_week(Y)
     holdout = pd.Timestamp(v["holdout_start"])
     last_year = v["last_test_year"]
     if unlock_holdout:
@@ -51,7 +57,7 @@ def walk_forward(Y: pd.DataFrame, cfg: dict, unlock_holdout: bool = False) -> li
             test = test[Y.loc[test, "next_anchor"] < holdout]
         if len(test) == 0:
             continue
-        train, val = _train_val(Y["next_anchor"], start, v["embargo_weeks"], v["inner_val_weeks"])
+        train, val = _train_val(Y["next_anchor"], start, v["embargo_weeks"] * k, v["inner_val_weeks"] * k)
         folds.append(Fold(str(year), train, val, test))
     return folds
 
@@ -59,7 +65,8 @@ def walk_forward(Y: pd.DataFrame, cfg: dict, unlock_holdout: bool = False) -> li
 def live_fold(Y: pd.DataFrame, pred_anchor: pd.Timestamp, cfg: dict) -> Fold:
     """正式预测用：用全部已知标签训练（含保留集期间，这是允许的），预测 pred_anchor 那一周。"""
     v = cfg["validation"]
-    train, val = _train_val(Y["next_anchor"], pred_anchor + pd.Timedelta(days=1), 0, v["inner_val_weeks"])
+    train, val = _train_val(Y["next_anchor"], pred_anchor + pd.Timedelta(days=1), 0,
+                            v["inner_val_weeks"] * rows_per_week(Y))
     return Fold("live", train, val, pd.DatetimeIndex([pred_anchor]))
 
 

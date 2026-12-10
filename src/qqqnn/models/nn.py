@@ -12,7 +12,7 @@ import pandas as pd
 import torch
 from torch import nn
 
-from qqqnn.models.base import Model, Prep, register
+from qqqnn.models.base import Model, Prep, horizon_scale, register, to_weekly
 
 torch.set_num_threads(4)
 
@@ -133,6 +133,7 @@ class MLP(Model):
 
     def fit(self, Xtr, Ytr, Xva, Yva, tracker, fold):
         p = self.params
+        Ytr, Yva = to_weekly(Xtr, Ytr), to_weekly(Xva, Yva)
         self.prep = Prep().fit(Xtr)
         xtr, ytr = _tensors(self.prep.transform(Xtr), Ytr)
         xva, yva = _tensors(self.prep.transform(Xva), Yva)
@@ -184,6 +185,55 @@ class MLP(Model):
                        for i in range(len(self.nets[0].lins))],
         }
 
+    HEADS = ("上涨", "大跌", "波动")
+
+    def anatomy(self, X: pd.DataFrame, top: int = 3) -> dict:
+        """网络里都有什么：每个输入特征的闸门值与影响占比、各隐藏层的活跃神经元、每个隐藏神经元主要看哪些特征。
+
+        影响占比用梯度敏感度：样本上 |∂输出/∂特征| 的平均（特征已标准化，所以可以直接比较），
+        对每个输出头分别归一化成百分比，再对集成里的各个种子取平均。隐藏神经元的「主要看」只画第一个种子
+        （不同种子的神经元编号互不对应，不能平均）。
+        """
+        cols = self.prep.cols
+        x = torch.tensor(self.prep.transform(X[cols]))
+        sens, layers, neurons = [], [], []
+        for s, net in enumerate(self.nets):
+            xi = x.clone().requires_grad_(True)
+            out, acts = net(xi, return_acts=True)
+            per_head = []
+            for k in range(out.shape[1]):
+                (g,) = torch.autograd.grad(out[:, k].sum(), xi, retain_graph=True)
+                a = g.abs().mean(0).numpy()
+                per_head.append(a / a.sum() if a.sum() > 0 else a)
+            sens.append(np.stack(per_head))  # [头, 特征]
+            masks = [m.numpy().astype(bool) for m in net.masks()]
+            layers.append([int(m.sum()) for m in masks])
+            if s == 0:
+                head_w = net.head.weight.detach().abs().numpy()  # [头, 最后一层]
+                for li, h in enumerate(acts[1:]):
+                    for j in np.flatnonzero(masks[li]):
+                        (g,) = torch.autograd.grad(h[:, j].sum(), xi, retain_graph=True)
+                        a = g.abs().mean(0).numpy()
+                        if a.sum() == 0:
+                            continue
+                        a = a / a.sum()
+                        idx = np.argsort(a)[::-1][:top]
+                        serves = None
+                        if li == len(masks) - 1:
+                            w = head_w[:, j]
+                            serves = {self.HEADS[k]: float(w[k] / w.sum()) for k in range(len(w))}
+                        neurons.append({"layer": li + 1, "id": int(j),
+                                        "active_rate": float((h[:, j] > 0).float().mean()),
+                                        "top": [(cols[i], float(a[i])) for i in idx], "serves": serves})
+        S = np.mean(sens, axis=0)
+        gates = self.gate_summary()["input_gate"]
+        inputs = [{"feature": c, "gate": None if gates is None else float(gates[i]),
+                   **{h: float(S[k, i]) for k, h in enumerate(self.HEADS)}} for i, c in enumerate(cols)]
+        return {"inputs": inputs, "hidden_sizes": list(self.params["hidden"]),
+                "active": np.mean(layers, axis=0).round(1).tolist(), "active_by_seed": layers,
+                "neurons": neurons, "heads": list(self.HEADS), "n_seeds": len(self.nets),
+                "n_samples": len(X), "prune_threshold": self._gates().get("prune_threshold")}
+
     def predict(self, X):
         x = torch.tensor(self.prep.transform(X))
         with torch.no_grad():
@@ -193,7 +243,7 @@ class MLP(Model):
         log_vol = outs[:, :, 2] + self.vol_mean
         return pd.DataFrame({
             "p_up": p_up.mean(0), "p_crash": p_crash.mean(0),
-            "vol": np.exp(log_vol.mean(0)), "p_up_std": p_up.std(0),
+            "vol": np.exp(log_vol.mean(0)) * horizon_scale(X), "p_up_std": p_up.std(0),
         }, index=X.index)
 
 

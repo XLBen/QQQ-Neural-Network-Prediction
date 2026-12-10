@@ -52,9 +52,21 @@ groups:
     - own_rv_gk_4w
     - vvix_log
     - vix9d_term
+  har:          # HAR 已实现波动（日/周/月），所有资产 2008 年起都有
+    - own_har_1d
+    - own_har_1w
+    - own_har_1m
+  rv5:          # QQQ 的 5 分钟已实现波动，2016 年起
+    - qqq_rv5_1d
+    - qqq_rv5_1w
+    - qqq_rv5_1m
+  direction:    # 方向攻关实验专用（2026-12-10 预先登记），不在正式配置里
+    - own_dist_ma200
+  horizon:      # 每天预测：目标期还剩几个交易日（2026-12-10 改为日度样本时加入）
+    - days_left
   calendar:
     - opex_next_week
     - month_end_next_week
     - short_week_next
 
-enabled_groups: [market, macro, policy, volume]
+enabled_groups: [market, macro, policy, volume, har, horizon]

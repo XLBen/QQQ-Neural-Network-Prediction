@@ -1,0 +1,165 @@
+"""数据源。每个数据源是一个 fetch 函数，签名统一，结果写入本地缓存。
+
+加新数据源：写一个 fetch_xxx(cfg) 函数，在 FETCHERS 里注册，再在 configs/base.yaml 里加配置。
+"""
+
+from __future__ import annotations
+
+import io
+import time
+from collections.abc import Callable
+
+import pandas as pd
+import requests
+import yfinance as yf
+
+from qqqnn.config import secret
+from qqqnn.data import store
+
+NY = "America/New_York"
+
+
+def _yahoo_daily_one(ticker: str, start: str) -> pd.DataFrame:
+    df = yf.download(ticker, start=start, interval="1d", auto_adjust=False, progress=False)
+    if df is None or df.empty:
+        raise RuntimeError(f"Yahoo 没有返回 {ticker} 的数据")
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
+    df.index.name = "date"
+    return df[["Open", "High", "Low", "Close", "Adj Close", "Volume"]].dropna(subset=["Close"])
+
+
+def fetch_yahoo_daily(cfg: dict, log: Callable[[str], None] = print) -> None:
+    start = cfg["data"]["daily_start"]
+    for ticker in cfg["data"]["yahoo_daily"]:
+        for attempt in range(3):
+            try:
+                df = _yahoo_daily_one(ticker, start)
+                store.save(cfg, "yahoo", ticker, df)
+                log(f"Yahoo 日线 {ticker}: {len(df)} 行，截至 {df.index[-1].date()}")
+                break
+            except Exception as e:  # 网络抖动或限流时重试
+                if attempt == 2:
+                    log(f"⚠️ Yahoo 日线 {ticker} 失败：{e}")
+                time.sleep(2 * (attempt + 1))
+
+
+def fetch_fred(cfg: dict, log: Callable[[str], None] = print) -> None:
+    for sid in cfg["data"]["fred"]:
+        url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}"
+        try:
+            r = requests.get(url, timeout=60)
+            r.raise_for_status()
+            df = pd.read_csv(io.StringIO(r.text))
+            df.columns = ["date", "value"]
+            df["date"] = pd.to_datetime(df["date"])
+            df["value"] = pd.to_numeric(df["value"], errors="coerce")
+            df = df.dropna().set_index("date")
+            store.save(cfg, "fred", sid, df)
+            log(f"FRED {sid}: {len(df)} 行，截至 {df.index[-1].date()}")
+        except Exception as e:
+            log(f"⚠️ FRED {sid} 失败：{e}")
+
+
+def _regular_session_ny(df: pd.DataFrame) -> pd.DataFrame:
+    """时间索引统一为美东时间（无时区），只保留 09:30–15:55 开始的常规时段 K 线。"""
+    idx = pd.to_datetime(df.index)
+    idx = idx.tz_localize("UTC") if idx.tz is None else idx
+    df.index = idx.tz_convert(NY).tz_localize(None)
+    df.index.name = "time"
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close"])
+    minutes = df.index.hour * 60 + df.index.minute
+    return df[(minutes >= 570) & (minutes < 960)]
+
+
+def _intraday_name(cfg: dict) -> str:
+    c = cfg["data"]["intraday"]
+    return f"{c['symbol']}_{c['interval']}"
+
+
+def fetch_alpaca_intraday(cfg: dict, log: Callable[[str], None] = print) -> None:
+    """Alpaca 的 5 分钟历史（SIP 全市场成交，未复权），从本地缓存的最后时刻增量下载。
+
+    需要 .env 中的 ALPACA_API_KEY / ALPACA_SECRET_KEY；没有密钥时跳过。
+    免费账户不能请求最近 15 分钟的 SIP 数据，所以结束时间取 20 分钟前。
+    """
+    key, sec = secret("ALPACA_API_KEY"), secret("ALPACA_SECRET_KEY")
+    if not (key and sec):
+        log("未配置 Alpaca 密钥，跳过（只用 Yahoo 最近约 60 天的 5 分钟数据）")
+        return
+    a = cfg["data"]["alpaca"]
+    sym = cfg["data"]["intraday"]["symbol"]
+    old = store.load(cfg, "intraday", _intraday_name(cfg))
+    start = pd.Timestamp(a["start"], tz=NY)
+    if old is not None and len(old) and old.index.min() <= start.tz_localize(None) + pd.Timedelta(days=7):
+        start = pd.Timestamp(old.index.max(), tz=NY) + pd.Timedelta(minutes=5)  # 已有完整历史：增量
+    end = pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=20)
+    url = f"{a['base_url']}/v2/stocks/{sym}/bars"
+    params = {"timeframe": "5Min", "start": start.tz_convert("UTC").isoformat(), "end": end.isoformat(),
+              "limit": 10000, "feed": a["feed"], "adjustment": "raw", "sort": "asc"}
+    headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": sec}
+    rows, pages = [], 0
+    while True:
+        for attempt in range(4):
+            r = requests.get(url, params=params, headers=headers, timeout=60)
+            if r.status_code == 429:  # 限流：稍等重试
+                time.sleep(5 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            break
+        body = r.json()
+        rows += body.get("bars") or []
+        pages += 1
+        if pages % 10 == 0:
+            log(f"Alpaca 5 分钟：已下载 {pages} 页，{len(rows)} 根")
+        if not body.get("next_page_token"):
+            break
+        params["page_token"] = body["next_page_token"]
+    if not rows:
+        log("Alpaca 5 分钟：没有新数据")
+        return
+    df = pd.DataFrame(rows).rename(columns={"t": "time", "o": "Open", "h": "High", "l": "Low",
+                                            "c": "Close", "v": "Volume"})
+    df = _regular_session_ny(df.set_index(pd.to_datetime(df["time"], utc=True)))
+    merged = store.merge_save(cfg, "intraday", _intraday_name(cfg), df)
+    log(f"Alpaca 5 分钟 {sym}: 新增 {len(df)} 根，本地共 {len(merged)} 根，"
+        f"{merged.index[0].date()} 至 {merged.index[-1]}")
+
+
+def fetch_intraday(cfg: dict, log: Callable[[str], None] = print) -> None:
+    """yfinance 的 5 分钟数据（最近约 60 天），补上 Alpaca 免费账户拿不到的最近一段，合并到同一缓存。"""
+    c = cfg["data"]["intraday"]
+    df = yf.download(
+        c["symbol"], period=c["period"], interval=c["interval"],
+        auto_adjust=False, prepost=False, progress=False,
+    )
+    if df is None or df.empty:
+        log("⚠️ 5 分钟数据为空")
+        return
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df = _regular_session_ny(df)
+    old = store.load(cfg, "intraday", _intraday_name(cfg))
+    if old is not None and len(old):
+        df = df[df.index > old.index.max()]  # 不覆盖已有的（更完整的 Alpaca）数据
+    merged = store.merge_save(cfg, "intraday", _intraday_name(cfg), df)
+    log(f"5 分钟数据 {c['symbol']}: 本地共 {len(merged)} 根，截至 {merged.index[-1]}")
+
+
+FETCHERS: dict[str, Callable[..., None]] = {
+    "yahoo_daily": fetch_yahoo_daily,
+    "fred": fetch_fred,
+    "alpaca_intraday": fetch_alpaca_intraday,  # 先下载长历史
+    "intraday": fetch_intraday,                # 再用 Yahoo 补最近一段
+}
+
+
+def fetch_all(cfg: dict, log: Callable[[str], None] = print) -> None:
+    for name, fn in FETCHERS.items():
+        log(f"—— 拉取 {name} ——")
+        fn(cfg, log)
+
+
+def load_intraday(cfg: dict) -> pd.DataFrame | None:
+    return store.load(cfg, "intraday", _intraday_name(cfg))

@@ -31,3 +31,29 @@ def make_targets(close: pd.Series, anchors: pd.DatetimeIndex, crash_threshold: f
             "y_crash": float(r < crash_threshold),
         })
     return pd.DataFrame(rows).set_index("anchor")
+
+
+def make_targets_daily(close: pd.Series, anchors: pd.DatetimeIndex, ends: pd.Series,
+                       crash_threshold: float) -> pd.DataFrame:
+    """每天一行：从锚点当天收盘到目标日（ends，自然周的最后一个交易日）收盘。
+
+    与 make_targets 同样的列，外加 h（目标期的交易日数）与 week_end（锚点是否本周最后一个交易日，
+    即「周五 → 下周五」的完整自然周，这些行互不重叠，用于和永远猜涨公平比较）。
+    """
+    close = close.dropna()
+    lr = np.log(close / close.shift(1)).fillna(0.0)
+    cum2 = (lr**2).cumsum()
+    a = pd.DatetimeIndex(anchors)
+    b = pd.DatetimeIndex(ends.reindex(a))
+    ok = a.isin(close.index) & b.isin(close.index)
+    a, b = a[ok], b[ok]
+    r = close.loc[b].to_numpy() / close.loc[a].to_numpy() - 1
+    vol = np.sqrt(np.clip(cum2.loc[b].to_numpy() - cum2.loc[a].to_numpy(), 0, None))
+    pos = close.index
+    h = pos.searchsorted(b) - pos.searchsorted(a)
+    out = pd.DataFrame({"next_anchor": b, "y_ret": r, "y_up": (r > 0).astype(float), "y_vol": vol,
+                        "y_crash": (r < crash_threshold).astype(float), "h": h.astype(float),
+                        "week_end": (h >= 1) & (b.to_period("W-FRI") != a.to_period("W-FRI"))}, index=a)
+    out["week_end"] = out["week_end"].astype(float)
+    out.index.name = "anchor"
+    return out[out["y_vol"] > 0]

@@ -34,6 +34,11 @@ def _(p):
     return np.log(p["TARGET"] / p["TARGET"].rolling(50).mean())
 
 
+@feature("own_dist_ma200", ["TARGET"], "目标资产相对 200 日均线的偏离（经典趋势过滤用）")
+def _(p):
+    return np.log(p["TARGET"] / p["TARGET"].rolling(200).mean())
+
+
 @feature("own_rv_4w", ["TARGET"], "目标资产过去 4 周已实现波动率（周化）")
 def _(p):
     return log_ret(p["TARGET"], 1).rolling(4 * W).std() * np.sqrt(W)
@@ -203,3 +208,58 @@ def _(p):
 @feature("vix9d_term", ["^VIX9D", "^VIX"], "超短期期限结构：VIX9D / VIX，大于 1 表示短期恐慌")
 def _(p):
     return np.log(p["^VIX9D"] / p["^VIX"])
+
+
+# —— HAR：日 / 周 / 月三个时间尺度的已实现波动（Corsi 2009），业内预测波动率的标准基准 ——
+# 每日已实现方差 = 隔夜跳空² + 盘中方差；结果换算成「周波动率」并取对数，和标签 y_vol 同一量纲。
+
+def _overnight2(p, close: str, open_: str):
+    return np.log(p[open_] / p[close].shift(1)) ** 2
+
+
+def _gk_day(p):
+    hl = np.log(p["TARGET:High"] / p["TARGET:Low"]) ** 2
+    co = np.log(p["TARGET:Close"] / p["TARGET:Open"]) ** 2
+    return (0.5 * hl - (2 * np.log(2) - 1) * co).clip(lower=0) + _overnight2(p, "TARGET:Close", "TARGET:Open")
+
+
+def _har(daily_var, days: int):
+    return 0.5 * np.log(daily_var.rolling(days).mean() * W)
+
+
+@feature("own_har_1d", ["TARGET:Open", "TARGET:High", "TARGET:Low", "TARGET:Close"],
+         "HAR 日分量：最近 1 天的已实现波动（隔夜跳空 + 开高低收估计的盘中波动），周化取对数")
+def _(p):
+    return _har(_gk_day(p), 1)
+
+
+@feature("own_har_1w", ["TARGET:Open", "TARGET:High", "TARGET:Low", "TARGET:Close"],
+         "HAR 周分量：最近 5 天已实现波动的平均，周化取对数")
+def _(p):
+    return _har(_gk_day(p), W)
+
+
+@feature("own_har_1m", ["TARGET:Open", "TARGET:High", "TARGET:Low", "TARGET:Close"],
+         "HAR 月分量：最近 22 天已实现波动的平均，周化取对数")
+def _(p):
+    return _har(_gk_day(p), 22)
+
+
+def _rv5_day(p):
+    return p["QQQ:RV5"] + _overnight2(p, "QQQ:Close", "QQQ:Open")
+
+
+@feature("qqq_rv5_1d", ["QQQ:RV5", "QQQ:Open", "QQQ:Close"],
+         "QQQ 最近 1 天的 5 分钟已实现波动（+ 隔夜跳空），周化取对数；2016 年起才有")
+def _(p):
+    return _har(_rv5_day(p), 1)
+
+
+@feature("qqq_rv5_1w", ["QQQ:RV5", "QQQ:Open", "QQQ:Close"], "QQQ 最近 5 天的 5 分钟已实现波动，周化取对数")
+def _(p):
+    return _har(_rv5_day(p), W)
+
+
+@feature("qqq_rv5_1m", ["QQQ:RV5", "QQQ:Open", "QQQ:Close"], "QQQ 最近 22 天的 5 分钟已实现波动，周化取对数")
+def _(p):
+    return _har(_rv5_day(p), 22)

@@ -135,3 +135,62 @@ def test_weekly_walk_forward_uses_only_known_labels():
         assert t not in known
         assert Y.loc[f.train, "next_anchor"].max() < f.val[0]
     assert all(Y.loc[f.test, "next_anchor"].max() < pd.Timestamp("2024-01-01") for f in folds)
+
+
+# —— 日度样本（每天一行，目标是自然周最后一个交易日）——
+
+def _daily_Y(start="2008-01-02", end="2026-11-27"):
+    from qqqnn.targets import make_targets_daily
+
+    days = calendar.rule_trading_days(start, end)
+    close = pd.Series(np.linspace(100, 300, len(days)), index=days)
+    return make_targets_daily(close, days, calendar.target_ends(days), -0.03)
+
+
+def test_daily_targets_match_hand_calculation():
+    from qqqnn.targets import make_targets_daily
+
+    days = pd.DatetimeIndex(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11",
+                             "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"])
+    close = pd.Series([100, 101, 99, 102, 104, 103, 105, 104, 106, 108.0], index=days)
+    Y = make_targets_daily(close, days, calendar.target_ends(days), -0.03)
+    assert Y.loc["2026-12-08", "next_anchor"] == pd.Timestamp("2026-12-11")  # 周二 → 本周五
+    assert Y.loc["2026-12-08", "y_ret"] == pytest.approx(104 / 101 - 1)
+    assert Y.loc["2026-12-08", "h"] == 3 and Y.loc["2026-12-08", "week_end"] == 0
+    assert Y.loc["2026-12-11", "next_anchor"] == pd.Timestamp("2026-12-18")  # 周五 → 下周五
+    assert Y.loc["2026-12-11", "week_end"] == 1 and Y.loc["2026-12-11", "h"] == 5
+    assert pd.Timestamp("2026-12-14") in Y.index and pd.Timestamp("2026-12-18") not in Y.index  # 最后一天没有下一周
+
+
+def test_daily_walk_forward_purges_overlapping_labels():
+    """日度样本的标签窗口互相重叠：训练和验证的标签都必须在测试年开始之前结束，且留出 embargo。"""
+    Y = _daily_Y()
+    folds = walk_forward(Y, CFG)
+    assert folds
+    for f in folds:
+        start = f.test[0]
+        assert Y.loc[f.train, "next_anchor"].max() < start
+        assert Y.loc[f.val, "next_anchor"].max() < start
+        assert Y.loc[f.train, "next_anchor"].max() < f.val[0]  # 训练标签不伸进验证期
+        assert len(f.val) == CFG["validation"]["inner_val_weeks"] * 5
+        assert (Y.loc[f.test, "next_anchor"] < pd.Timestamp("2024-01-01")).all()
+
+
+def test_target_window_features_use_only_schedule():
+    """日历类特征只依赖提前公布的日程：截断行情数据不影响已有日期的取值。"""
+    panel = _fake_panel()
+    names = ["fomc_next_week", "cpi_next_week", "opex_next_week", "month_end_next_week", "short_week_next",
+             "days_left"]
+    full = build_daily_features(panel, names)
+    cut = panel["QQQ"].index[500]
+    short = build_daily_features({k: v[v.index <= cut] for k, v in panel.items()}, names)
+    pd.testing.assert_frame_equal(full.loc[:cut], short)
+
+
+def test_target_days_for_midweek_and_friday():
+    from qqqnn.pipeline import target_days
+
+    end, days = target_days(pd.Timestamp("2026-12-09"))  # 周三 → 本周五，剩周四、周五
+    assert end == pd.Timestamp("2026-12-11") and days == [pd.Timestamp("2026-12-10"), pd.Timestamp("2026-12-11")]
+    end, days = target_days(pd.Timestamp("2026-12-24"))  # 圣诞前周四是本周最后一个交易日 → 下一周
+    assert end == pd.Timestamp("2026-12-31") and len(days) == 4

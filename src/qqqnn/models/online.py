@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from qqqnn.models.base import Prep, register
+from qqqnn.models.base import Prep, register, to_weekly
 from qqqnn.models.nn import MLP, _tensors
 
 
@@ -28,7 +28,7 @@ class OnlineMLP(MLP):
             return
         p = self.params
         self.prep = Prep().fit(Xtr)
-        xtr, ytr = _tensors(self.prep.transform(Xtr), Ytr)
+        xtr, ytr = _tensors(self.prep.transform(Xtr), to_weekly(Xtr, Ytr))
         self.vol_mean = float(ytr[:, 2].mean())
         saved = {k: p.get(k) for k in ("dropout", "weight_decay", "label_smoothing")}
         p.update(dropout=0.0, weight_decay=0.0, label_smoothing=0.0)
@@ -69,7 +69,7 @@ class OnlineMLP(MLP):
                  flip_p: float = 0.0) -> None:
         """在新数据上热启动微调全部种子的网络。seed 用于噪声与小批次顺序，保证可复现。"""
         p = self.params
-        x, y = _tensors(self.prep.transform(X), Y)
+        x, y = _tensors(self.prep.transform(X), to_weekly(X, Y))
         rng = np.random.default_rng(seed)
         if flip_p:  # 标签污染：以概率 flip_p 翻转涨跌标签
             flip = torch.tensor(rng.random(len(y)) < flip_p)
