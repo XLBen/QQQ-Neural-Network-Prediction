@@ -65,3 +65,18 @@ def fomc_multiplier(bars: pd.DataFrame, cutoff: pd.Timestamp, fomc: set, first_s
     daily_var = window.assign(r2=window["r"] ** 2).groupby("day")["r2"].sum()
     ratio = daily_var[daily_var.index.isin(fomc)].median() / daily_var[~daily_var.index.isin(fomc)].median()
     return float(np.clip(ratio, 1.0, 10.0)), n
+
+
+def gap_multiplier(daily: pd.DataFrame, cutoff: pd.Timestamp, event_days: set, fallback: float = 1.5,
+                   lookback_years: int = 5, min_events: int = 24) -> tuple[float, int]:
+    """事件日（如 CPI，开盘前公布）隔夜跳空方差相对普通日的倍数（中位数比值）。
+
+    只用最近 lookback_years 年：CPI 的影响随通胀环境变化很大（2021 年后明显变强）。
+    """
+    d = daily[(daily.index <= cutoff) & (daily.index > cutoff - pd.DateOffset(years=lookback_years))]
+    gap2 = np.log(d["Open"] / d["Close"].shift(1)) ** 2
+    is_ev = gap2.index.isin(event_days)
+    n = int(is_ev.sum())
+    if n < min_events:
+        return fallback, n
+    return float(np.clip(gap2[is_ev].median() / gap2[~is_ev].median(), 1.0, 10.0)), n

@@ -12,31 +12,31 @@ from qqqnn.features.registry import feature, log_ret, rel_ret, rolling_z
 W = 5  # 一周 5 个交易日
 
 
-# —— QQQ 自身 ——
+# —— 目标资产自身（TARGET：预测 QQQ 时就是 QQQ；多资产联合训练时换成各自的资产）——
 
-@feature("qqq_ret_1w", ["QQQ"], "QQQ 过去 1 周对数收益")
+@feature("own_ret_1w", ["TARGET"], "目标资产过去 1 周对数收益")
 def _(p):
-    return log_ret(p["QQQ"], W)
+    return log_ret(p["TARGET"], W)
 
 
-@feature("qqq_ret_4w", ["QQQ"], "QQQ 过去 4 周对数收益")
+@feature("own_ret_4w", ["TARGET"], "目标资产过去 4 周对数收益")
 def _(p):
-    return log_ret(p["QQQ"], 4 * W)
+    return log_ret(p["TARGET"], 4 * W)
 
 
-@feature("qqq_ret_12w", ["QQQ"], "QQQ 过去 12 周对数收益")
+@feature("own_ret_12w", ["TARGET"], "目标资产过去 12 周对数收益")
 def _(p):
-    return log_ret(p["QQQ"], 12 * W)
+    return log_ret(p["TARGET"], 12 * W)
 
 
-@feature("qqq_dist_ma50", ["QQQ"], "QQQ 相对 50 日均线的偏离")
+@feature("own_dist_ma50", ["TARGET"], "目标资产相对 50 日均线的偏离")
 def _(p):
-    return np.log(p["QQQ"] / p["QQQ"].rolling(50).mean())
+    return np.log(p["TARGET"] / p["TARGET"].rolling(50).mean())
 
 
-@feature("qqq_rv_4w", ["QQQ"], "QQQ 过去 4 周已实现波动率（周化）")
+@feature("own_rv_4w", ["TARGET"], "目标资产过去 4 周已实现波动率（周化）")
 def _(p):
-    return log_ret(p["QQQ"], 1).rolling(4 * W).std() * np.sqrt(W)
+    return log_ret(p["TARGET"], 1).rolling(4 * W).std() * np.sqrt(W)
 
 
 # —— 波动率 ——

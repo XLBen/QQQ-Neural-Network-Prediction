@@ -48,12 +48,21 @@ def _(p):
 
 # —— 政策代理：日程是事先公布的，提前知道不算未来信息 ——
 
+def _event_next_week(idx: pd.DatetimeIndex, days: set[pd.Timestamp]) -> pd.Series:
+    """对每个交易日：下一周（周一到周五）是否有该事件。"""
+    next_monday = idx - pd.to_timedelta(idx.weekday, unit="D") + pd.Timedelta(days=7)
+    ev = pd.DatetimeIndex(sorted(days))
+    pos = ev.searchsorted(next_monday)
+    nxt = ev[np.minimum(pos, len(ev) - 1)]
+    has = (pos < len(ev)) & (nxt < next_monday + pd.Timedelta(days=5))
+    return pd.Series(has.astype(float), index=idx)
+
+
 @feature("fomc_next_week", ["QQQ"], "下一周是否有 FOMC 议息决议（日程提前公布）")
 def _(p):
-    idx = p["QQQ"].index
-    next_monday = idx - pd.to_timedelta(idx.weekday, unit="D") + pd.Timedelta(days=7)
-    fomc = pd.DatetimeIndex(sorted(calendar.fomc_days()))
-    pos = fomc.searchsorted(next_monday)
-    nxt = fomc[np.minimum(pos, len(fomc) - 1)]
-    has = (pos < len(fomc)) & (nxt < next_monday + pd.Timedelta(days=5))
-    return pd.Series(has.astype(float), index=idx)
+    return _event_next_week(p["QQQ"].index, calendar.fomc_days())
+
+
+@feature("cpi_next_week", ["QQQ"], "下一周是否有 CPI 发布（日程提前公布）")
+def _(p):
+    return _event_next_week(p["QQQ"].index, calendar.cpi_days())

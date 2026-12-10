@@ -1,6 +1,6 @@
 """条件蒙特卡洛：生成下一周的 5 分钟价格路径，汇总成扇面。
 
-一周的对数收益 r 的模型：
+一周的对数收益 r 的模型（事件：FOMC 决议 14:00–15:00 放大、CPI 发布日开盘跳空放大）：
     r = μ + κ·σ·M，  M = exp(s·ε − s²/2)·Z
 - σ：神经网络预测的下周波动率；κ：ACI 校准出的宽度系数
 - exp(s·ε − s²/2)：波动率本身的不确定性（s = 波动率预测的样本外误差标准差）
@@ -27,13 +27,15 @@ def week_grid(monday: pd.Timestamp) -> pd.DatetimeIndex:
     return pd.DatetimeIndex(times)
 
 
-def step_shares(grid: pd.DatetimeIndex, slot_share: np.ndarray, s_on: float, fomc_mult: float) -> np.ndarray:
+def step_shares(grid: pd.DatetimeIndex, slot_share: np.ndarray, s_on: float, fomc_mult: float,
+                cpi_mult: float = 1.0) -> np.ndarray:
     """每一步占一周总方差的比例。"""
-    fomc = calendar.fomc_days()
+    fomc, cpi = calendar.fomc_days(), calendar.cpi_days()
     slot = ((grid.hour * 60 + grid.minute) - 570) // 5
     v = (1 - s_on) * slot_share[np.clip(slot, 0, N_SLOTS - 1)]
     first = np.r_[True, grid.normalize()[1:] != grid.normalize()[:-1]]
-    v = v + first * s_on  # 每天第一根 K 线承担隔夜跳空
+    is_cpi = np.array([d in cpi for d in grid.normalize()])
+    v = v + first * s_on * np.where(is_cpi, cpi_mult, 1.0)  # 每天第一根 K 线承担隔夜跳空；CPI 日放大
     is_fomc = np.array([d in fomc for d in grid.normalize()])
     v = v * np.where(is_fomc & (slot >= 54) & (slot < 66), fomc_mult, 1.0)  # 14:00 至 15:00
     return v / v.sum()

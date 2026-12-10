@@ -102,3 +102,20 @@ def test_prep_fits_on_train_only():
     p = Prep().fit(tr)
     assert p.mean["a"] == pytest.approx(2.0)
     assert p.transform(te)[0, 0] == pytest.approx(5.0)  # 被截断在 ±5，且不受测试集影响
+
+
+def test_pooled_rows_respect_fold_dates():
+    """多资产联合训练：其他资产的样本也只能来自训练折的周锚点。"""
+    from qqqnn.features.build import Dataset
+    from qqqnn.pipeline import _rows
+
+    Y = _weekly_Y()
+    X = pd.DataFrame({"f": 0.0}, index=Y.index)
+    ds = Dataset(X=X, Y=Y, X_pred=X.iloc[[-1]], pred_anchor=Y.index[-1], anchors=Y.index,
+                 extra={"SPY": (X.copy(), Y.copy())})
+    fold = walk_forward(Y, CFG)[3]
+    Xtr, Ytr = _rows(ds, fold.train, pool=True)
+    assert len(Xtr) == 2 * len(fold.train)
+    assert Ytr["next_anchor"].max() < fold.val[0]
+    Xno, _ = _rows(ds, fold.train, pool=False)
+    assert len(Xno) == len(fold.train)

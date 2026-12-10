@@ -26,6 +26,7 @@ def backtest(
     model: list[str] = typer.Option(["mlp", "always_up", "logistic", "gbm"], help="要回测的模型，可多次指定"),
     unlock_holdout: bool = typer.Option(False, help="评估锁定的保留集（需先在 DECISIONS.md 登记）"),
     notes: str = typer.Option("", help="写入 experiments.csv 的备注"),
+    pool: bool = typer.Option(None, "--pool/--no-pool", help="是否多资产联合训练（默认按配置）"),
 ):
     """滚动前推回测，结果追加到 results/experiments.csv。"""
     from qqqnn.data.calendar import now_ny
@@ -36,7 +37,8 @@ def backtest(
     cfg = load_config()
     tracker = Tracker(cfg, "backtest")
     try:
-        run_backtest(cfg, model, tracker, build_dataset(cfg, now_ny()), unlock_holdout, notes)
+        run_backtest(cfg, model, tracker, build_dataset(cfg, now_ny()), unlock_holdout, notes,
+                     suffix="[pool]" if pool else "", pool=pool)
         tracker.close(ok=True)
     except Exception as e:
         tracker.close(ok=False, error=repr(e))

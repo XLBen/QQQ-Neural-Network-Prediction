@@ -6,7 +6,7 @@
 
 每周五收盘后，用历史数据训练的多任务神经网络预测 QQQ **下一周**的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据每周偏差自我校准。配套 Streamlit 前端：看训练过程、回测评分、本周预测与实际走势的叠加。
 
-**当前阶段**：P0–P3 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、29 个分组特征、隐变量 z 只修正波动率与大跌）。下一步是 P3.5（多资产联合训练、CPI 事件）。路线图见 `docs/METHODOLOGY.md` 末尾。
+**当前阶段**：P0–P3.5 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、30 个分组特征、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件）。下一步是 P4（冠军/挑战者影子模式、漂移检测）。路线图见 `docs/METHODOLOGY.md` 末尾。
 
 ## 铁律（违反即视为 bug）
 
@@ -53,6 +53,7 @@ results/            experiments.csv（入库）  live/（入库）  runs/（不�
 - `app/` 只做两件事：**读取** `results/`、`data/raw/` 并画图；**调用** `qqqnn` 里的函数（如 `pipeline`、`live`、`scorecard`）。
 - 不在 `app/` 里写任何计算逻辑（指标、模型、数据处理）。需要新数字时，先在 `src/qqqnn/` 里加函数，再由页面调用。
 - 训练在独立子进程中运行（`ui.start_weekly`），前端通过 `progress.jsonl` / `status.json` 轮询，二者解耦。
+- 修改 `app/ui.py` 或 `src/qqqnn/` 后要**重启前端**：Streamlit 的热重载不可靠，旧模块会被继续使用。
 
 ## 常见修改的标准步骤
 
@@ -84,7 +85,7 @@ uv sync                          # 安装依赖（Python 3.12，torch < 2.10 以
 uv run pytest                    # 测试（必须全部通过）
 uv run ruff check .              # 代码检查
 uv run qqq fetch                 # 更新数据
-uv run qqq backtest --notes "…"  # 回测四个模型，写入 experiments.csv
+uv run qqq backtest --notes "…"  # 回测四个模型，写入 experiments.csv（--pool/--no-pool 切换多资产联合训练）
 uv run qqq ablation              # 对照实验 A（市场+宏观）/ B（+政策）/ C（+隐变量 z）
 uv run qqq weekly                # 每周流程（等同前端按钮）；--now 2026-12-12T10:00 可模拟时间
 uv run qqq app                   # 启动前端 http://localhost:8501
@@ -94,6 +95,8 @@ uv run qqq app                   # 启动前端 http://localhost:8501
 
 - 标识符用英文，注释、文档、前端文案用中文
 - 函数尽量是纯函数；配置通过参数 `cfg` 传入，不读全局状态
+- 「目标资产自身」类特征一律依赖面板里的 `TARGET`（不要直接写 `QQQ`），多资产训练才能正确替换；只想描述 QQQ 本身的特征才用 `QQQ`
+- 事件日历（FOMC、CPI、休市）在 `configs/events/`，CPI 来自 BLS（bls.gov 拒绝脚本访问，需在浏览器里取）
 - 5 分钟数据：Alpaca 为主（`.env` 密钥），Yahoo 只补最近一段且不覆盖已有数据；FOMC 和休市日历每年年底补充下一年（`configs/events/`）
 - 时间一律用美东时间、无时区的 `pandas.Timestamp`；周用「周一日期」标识，锚点用「该周最后一个交易日」
 - 新代码要有类型标注；保持 `ruff check` 通过

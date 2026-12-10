@@ -11,8 +11,8 @@ from qqqnn.models.base import Model, Prep, register
 
 def naive_vol(X: pd.DataFrame, fallback: float) -> np.ndarray:
     """「下周波动 ≈ 最近 4 周波动」的朴素预测。"""
-    if "qqq_rv_4w" in X:
-        return X["qqq_rv_4w"].fillna(fallback).to_numpy()
+    if "own_rv_4w" in X:
+        return X["own_rv_4w"].fillna(fallback).to_numpy()
     return np.full(len(X), fallback)
 
 

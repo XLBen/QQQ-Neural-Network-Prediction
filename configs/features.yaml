@@ -3,12 +3,12 @@
 # 分组用于对照实验：A = market + macro，B = A + policy，C = B + 隐变量 z。
 groups:
   market:
-    # QQQ 自身
-    - qqq_ret_1w
-    - qqq_ret_4w
-    - qqq_ret_12w
-    - qqq_dist_ma50
-    - qqq_rv_4w
+    # 目标资产自身（多资产联合训练时按各资产分别计算，其余特征全市场共用）
+    - own_ret_1w
+    - own_ret_4w
+    - own_ret_12w
+    - own_dist_ma50
+    - own_rv_4w
     # 波动率与期权
     - vix_log
     - vix_term
@@ -38,5 +38,6 @@ groups:
   policy:
     - epu_z
     - fomc_next_week
+    - cpi_next_week
 
 enabled_groups: [market, macro, policy]

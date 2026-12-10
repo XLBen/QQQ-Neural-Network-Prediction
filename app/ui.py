@@ -102,11 +102,14 @@ def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "") -> go.Figu
     day_starts = [i for i in x if i == 0 or times[i].normalize() != times[i - 1].normalize()]
     for i in day_starts[1:]:
         fig.add_vline(x=i - 0.5, line=dict(color="rgba(128,128,128,0.35)", width=1))
-    fomc = calendar.fomc_days()
+    fomc, cpi = calendar.fomc_days(), calendar.cpi_days()
     for i, t in enumerate(times):
         if t.normalize() in fomc and t.hour == 14 and t.minute == 0:
             fig.add_vline(x=i, line=dict(color="#B279A2", width=1, dash="dot"),
-                          annotation_text="FOMC 决议", annotation_position="top")
+                          annotation_text="FOMC 决议", annotation_position="top left")
+        if t.normalize() in cpi and t.hour == 9 and t.minute == 30:
+            fig.add_vline(x=i, line=dict(color="#F58518", width=1, dash="dot"),
+                          annotation_text="CPI 08:30", annotation_position="top right")
     # 纵轴聚焦在 80% 区间（和实际走势）附近，个别极端样本路径允许出界
     lows, highs = [min(q["0.10"]), fan["S0"]], [max(q["0.90"]), fan["S0"]]
     if bars is not None:
@@ -120,7 +123,7 @@ def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "") -> go.Figu
     fig.update_xaxes(tickvals=day_starts,
                      ticktext=[f"{WEEKDAY[times[i].weekday()]} {times[i]:%m/%d}" for i in day_starts])
     fig.update_layout(title=title, height=560, hovermode="x unified", yaxis_title="QQQ 价格",
-                      margin=dict(l=10, r=10, t=50, b=10), legend=dict(orientation="h", y=1.02, x=1, xanchor="right"))
+                      margin=dict(l=10, r=10, t=60, b=60), legend=dict(orientation="h", y=-0.1, x=0.5, xanchor="center"))
     return fig
 
 

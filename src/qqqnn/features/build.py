@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 import numpy as np
@@ -36,6 +36,7 @@ def load_panel(cfg: dict, cutoff: pd.Timestamp | None = None) -> Panel:
         s = df["Adj Close"].reindex(days).ffill(limit=5)
         lag = (opts or {}).get("lag_days", 0)
         panel[ticker] = s.shift(lag) if lag else s
+    panel["TARGET"] = panel["QQQ"]  # 目标资产；多资产训练时替换
     for sid, opts in cfg["data"]["fred"].items():
         df = store.load(cfg, "fred", sid)
         if df is None:
@@ -66,11 +67,12 @@ def build_daily_features(panel: Panel, names: list[str]) -> pd.DataFrame:
 
 @dataclass
 class Dataset:
-    X: pd.DataFrame          # 有标签的周（训练/回测用），索引为周锚点日期
+    X: pd.DataFrame          # QQQ 有标签的周（训练/回测用），索引为周锚点日期
     Y: pd.DataFrame          # 标签：y_up, y_ret, y_vol, y_crash, next_anchor
     X_pred: pd.DataFrame     # 预测行：最新一个已结束的周（标签未知）
     pred_anchor: pd.Timestamp
     anchors: pd.DatetimeIndex
+    extra: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = field(default_factory=dict)  # 其他资产 (X, Y)
 
 
 def build_dataset(cfg: dict, now: datetime) -> Dataset:
@@ -81,14 +83,29 @@ def build_dataset(cfg: dict, now: datetime) -> Dataset:
     pred_anchor = anchors[-1]
     # 截断到预测锚点：之后的任何数据都不参与特征和标签
     panel = {k: v[v.index <= pred_anchor] for k, v in panel.items()}
-    daily = build_daily_features(panel, enabled_features(cfg))
+    names = enabled_features(cfg)
+    daily = build_daily_features(panel, names)
+    X, Y, X_all = _weekly(cfg, daily, panel["TARGET"], anchors)
+    # 其他资产：只重算「目标资产自身」类特征，其余全市场特征共用
+    own = [n for n in names if FEATURES[n].deps == ("TARGET",)]
+    extra = {}
+    for asset in cfg["multi_asset"]["assets"]:
+        if asset not in panel or asset == "QQQ":
+            continue
+        pa = {**panel, "TARGET": panel[asset]}
+        daily_a = daily.copy()
+        daily_a[own] = build_daily_features(pa, own)
+        Xa, Ya, _ = _weekly(cfg, daily_a, panel[asset], anchors)
+        extra[asset] = (Xa, Ya)
+    return Dataset(X=X, Y=Y, X_pred=X_all.loc[[pred_anchor]], pred_anchor=pred_anchor,
+                   anchors=anchors, extra=extra)
+
+
+def _weekly(cfg: dict, daily: pd.DataFrame, close: pd.Series, anchors: pd.DatetimeIndex):
+    """日度特征 → 周锚点；返回 (有标签的 X, Y, 全部锚点的 X)。"""
     X_all = daily.reindex(anchors)
     X_all = X_all[X_all.index >= pd.Timestamp(cfg["sample_start"])]
-    Y = make_targets(panel["QQQ"], anchors, cfg["targets"]["crash_threshold"])
-    has_y = Y.index.intersection(X_all.index)
-    X = X_all.loc[has_y]
-    ok = X.isna().mean(axis=1) <= 0.3  # 缺失超过 30% 的周丢弃
-    return Dataset(
-        X=X[ok], Y=Y.loc[X[ok].index], X_pred=X_all.loc[[pred_anchor]],
-        pred_anchor=pred_anchor, anchors=anchors,
-    )
+    Y = make_targets(close, anchors, cfg["targets"]["crash_threshold"])
+    X = X_all.loc[Y.index.intersection(X_all.index)]
+    X = X[X.isna().mean(axis=1) <= 0.3]  # 缺失超过 30% 的周丢弃
+    return X, Y.loc[X.index], X_all

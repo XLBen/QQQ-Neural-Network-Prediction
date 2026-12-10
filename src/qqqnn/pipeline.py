@@ -29,10 +29,32 @@ MAIN_MODEL = "mlp"
 BASELINES = ["always_up", "logistic", "gbm"]
 
 
+def _rows(ds: Dataset, idx: pd.DatetimeIndex, pool: bool) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """取出这些周锚点的训练样本；pool=True 时把其他资产同一批周的样本也加进来。
+
+    其他资产用的是同样的周锚点，所以 purge/embargo 和保留集锁对它们同样成立。
+    """
+    X, Y = [ds.X.loc[idx]], [ds.Y.loc[idx]]
+    if pool:
+        for Xa, Ya in ds.extra.values():
+            j = Xa.index.intersection(idx)
+            X.append(Xa.loc[j])
+            Y.append(Ya.loc[j])
+    return pd.concat(X), pd.concat(Y)
+
+
+def _pool(cfg: dict, pool: bool | None) -> bool:
+    return cfg["multi_asset"]["enabled"] if pool is None else pool
+
+
 def run_backtest(cfg: dict, models: list[str], tracker, ds: Dataset,
                  unlock_holdout: bool = False, notes: str = "", suffix: str = "",
-                 record: bool = True) -> dict[str, pd.DataFrame]:
-    """suffix 用于区分同一模型的不同配置（如对照实验的 [A]/[B]）；record=False 时不写评分卡。"""
+                 record: bool = True, pool: bool | None = None) -> dict[str, pd.DataFrame]:
+    """suffix 用于区分同一模型的不同配置（如对照实验的 [A]/[B]）；record=False 时不写评分卡。
+
+    pool：是否多资产联合训练（None 表示按配置）。测试永远只在 QQQ 上做。
+    """
+    pool = _pool(cfg, pool)
     folds = walk_forward(ds.Y, cfg, unlock_holdout)
     total, done = len(folds) * len(models), 0
     oofs = {}
@@ -46,8 +68,7 @@ def run_backtest(cfg: dict, models: list[str], tracker, ds: Dataset,
             if not unlock_holdout:
                 assert_no_holdout(fold.test, cfg)
             m = make_model(base_name, cfg)
-            m.fit(ds.X.loc[fold.train], ds.Y.loc[fold.train], ds.X.loc[fold.val], ds.Y.loc[fold.val],
-                  tracker, tag)
+            m.fit(*_rows(ds, fold.train, pool), *_rows(ds, fold.val, pool), tracker, tag)
             pred = m.predict(ds.X.loc[fold.test])
             ytr = ds.Y.loc[fold.train.union(fold.val)]
             pred["base_up"] = ytr["y_up"].mean()
@@ -81,6 +102,8 @@ def run_ablation(cfg: dict, tracker, ds: Dataset, notes: str = "ablation") -> di
     groups = cfg["features"]["enabled_groups"]
     cols_a = enabled_features(cfg, [g for g in groups if g != "policy"])
     ds_a = replace(ds, X=ds.X[cols_a], X_pred=ds.X_pred[cols_a])
+    if cfg["multi_asset"]["enabled"]:  # 多资产的 X 也要去掉 policy 组
+        ds_a.extra = {k: (Xa[cols_a], Ya) for k, (Xa, Ya) in ds.extra.items()}
     oof_a = run_backtest(cfg, [MAIN_MODEL], tracker, ds_a, suffix="[A]", record=False)[MAIN_MODEL + "[A]"]
     oof_b = run_backtest(cfg, [MAIN_MODEL], tracker, ds, suffix="[B]", record=False)[MAIN_MODEL + "[B]"]
     tracker.status(stage="拟合隐变量 z（逐年滚动）")
@@ -131,13 +154,15 @@ def _fan(cfg: dict, ds: Dataset, monday: pd.Timestamp, pred: pd.Series, cal: dic
     else:
         shares_slot, fomc_mult, fomc_n = np.ones(78) / 78, f["fomc_multiplier_fallback"], 0
     s_on = intraday.overnight_share(daily, cutoff, f["overnight_lookback_years"])
+    cpi_mult, cpi_n = intraday.gap_multiplier(daily, cutoff, calendar.cpi_days(), f["cpi_multiplier_fallback"],
+                                              f["cpi_lookback_years"])
     grid = simulate.week_grid(monday)
-    shares = simulate.step_shares(grid, shares_slot, s_on, fomc_mult)
+    shares = simulate.step_shares(grid, shares_slot, s_on, fomc_mult, cpi_mult)
     paths = simulate.simulate_paths(S0, pred["p_up"], pred["vol"], cal["kappa"], cal["s_res"], shares,
                                     f["student_t_df"], f["n_paths"])
     fan = simulate.fan_summary(grid, paths, f["quantiles"], f["n_sample_paths"])
     fan.update(S0=S0, overnight_share=s_on, slot_shares=np.round(shares_slot, 5).tolist(),
-               fomc_multiplier=fomc_mult, fomc_events=fomc_n)
+               fomc_multiplier=fomc_mult, fomc_events=fomc_n, cpi_multiplier=cpi_mult, cpi_events=cpi_n)
     return fan, S0
 
 
@@ -200,11 +225,11 @@ def run_weekly(cfg: dict, now: datetime | None = None, fetch: bool = True) -> st
 
         tracker.status(stage="正式训练（全部历史）", progress=0.95)
         fold = live_fold(ds.Y, ds.pred_anchor, cfg)
+        pool = _pool(cfg, None)
         preds = {}
         for name in [MAIN_MODEL, *BASELINES]:
             m = make_model(name, cfg)
-            m.fit(ds.X.loc[fold.train], ds.Y.loc[fold.train], ds.X.loc[fold.val], ds.Y.loc[fold.val],
-                  tracker, "live")
+            m.fit(*_rows(ds, fold.train, pool), *_rows(ds, fold.val, pool), tracker, "live")
             preds[name] = m.predict(ds.X_pred).iloc[0]
         raw = preds[MAIN_MODEL]
         p, latent_info = raw, None

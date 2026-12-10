@@ -49,6 +49,9 @@ st.plotly_chart(ui.fan_figure(fan, bars, f"{p['week']} 这一周 · 5 分钟概�
 
 fomc_note = (f"FOMC 决议时刻（14:00–15:00）的波动按历史校准放大 {fan['fomc_multiplier']:.1f} 倍"
              f"（基于 {fan['fomc_events']} 次决议）。" if "fomc_multiplier" in fan else "")
+if "cpi_multiplier" in fan:
+    fomc_note += (f"CPI 发布日（美东 08:30，开盘前）的开盘跳空放大 {fan['cpi_multiplier']:.1f} 倍"
+                  f"（近 5 年 {fan['cpi_events']} 次发布）。")
 st.caption("浅色带 = 80% 区间，深色带 = 50% 区间，虚线 = 中位数，细线 = 随机抽取的模拟路径，橙红线 = 实际走势。"
            "扇面越往后越宽，表示越远越不确定；每天开盘的台阶是隔夜跳空。" + fomc_note)
 if p.get("latent"):

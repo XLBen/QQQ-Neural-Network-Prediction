@@ -18,6 +18,8 @@ def make_targets(close: pd.Series, anchors: pd.DatetimeIndex, crash_threshold: f
     lr = np.log(close / close.shift(1))
     rows = []
     for a, b in zip(anchors[:-1], anchors[1:], strict=True):
+        if a not in close.index or b not in close.index:
+            continue  # 该资产此时还没上市或缺数据
         r = close.loc[b] / close.loc[a] - 1
         days = lr[(lr.index > a) & (lr.index <= b)]
         rows.append({
