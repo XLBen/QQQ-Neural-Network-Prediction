@@ -72,3 +72,34 @@ def fan_summary(grid: pd.DatetimeIndex, paths: np.ndarray, quantiles: list[float
         "samples": np.round(paths[:n_samples], 3).tolist(),
         "final_close_quantiles": {f"{q:.2f}": round(float(np.quantile(final, q)), 3) for q in quantiles},
     }
+
+
+WEAK_STRENGTH = 0.03  # |P(上涨) − 0.5| 小于此值时，主情景标为「弱」（接近五五开）
+
+
+def scenarios(paths: np.ndarray, S0: float) -> dict:
+    """情景收束：按周五收盘高于/低于 S0 把路径分成「偏涨」「偏跌」两组。
+
+    概率较高的一组是主情景，它的逐点中位数就是「明确走势」，组内 25–75% 是大致区间。
+    这只是把同一个分布换一种读法，不增加任何方向信息。
+    """
+    final = paths[:, -1]
+    out: dict = {}
+    for name, mask in (("up", final > S0), ("down", final <= S0)):
+        g = paths[mask] if mask.any() else paths
+        q = np.quantile(g, [0.25, 0.5, 0.75], axis=0)
+        out[name] = {
+            "prob": float(mask.mean()),
+            "median": np.round(q[1], 3).tolist(),
+            "q25": np.round(q[0], 3).tolist(),
+            "q75": np.round(q[2], 3).tolist(),
+            "final_median": round(float(q[1, -1]), 3),
+            "final_q25": round(float(q[0, -1]), 3),
+            "final_q75": round(float(q[2, -1]), 3),
+            "final_return": float(q[1, -1] / S0 - 1),
+        }
+    p_up = out["up"]["prob"]
+    out["main"] = "up" if p_up >= 0.5 else "down"
+    out["strength"] = abs(p_up - 0.5)
+    out["weak"] = out["strength"] < WEAK_STRENGTH
+    return out

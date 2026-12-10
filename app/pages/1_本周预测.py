@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 import ui
 
-from qqqnn import live
+from qqqnn import live, pipeline
 from qqqnn.data.sources import fetch_intraday, load_intraday
 
 cfg = ui.setup("本周预测")
@@ -29,6 +29,20 @@ c[2].metric("大跌（< -3%）概率", ui.pct(p["p_crash"]))
 c[3].metric("模型分歧", f"±{p['p_up_std']:.1%}", help="5 个随机种子之间上涨概率的标准差，越大越不确定")
 c[4].metric("扇面宽度系数 κ", f"{p['kappa']:.2f}", help="ACI 根据历史覆盖率自动校正，>1 表示放宽")
 
+scenario = live.week_scenario(cfg, week, fan)
+if scenario:
+    s = scenario[scenario["main"]]
+    label = "偏涨" if scenario["main"] == "up" else "偏跌"
+    rec = pipeline.main_track_record(cfg)
+    track = (f"历史上（{rec['period']}，{rec['n_weeks']} 周样本外）这样判断方向的命中率是 {rec['dir_hit']:.1%}，"
+             f"而「永远猜涨」是 {rec['dir_hit_base']:.1%}。" if rec else "")
+    st.success(f"**主情景：{label}（{s['prob']:.0%} 的模拟路径）**　周五收盘目标 **{s['final_median']:.2f}**"
+               f"（{s['final_return']:+.2%}），大致区间 {s['final_q25']:.2f} – {s['final_q75']:.2f}")
+    st.caption(("⚠️ 接近五五开，方向判断很弱。" if scenario["weak"] else "")
+               + "主情景 = 把 2000 条模拟路径按周五收盘高于/低于上周收盘分成两组，取概率较高那组的中位走势；"
+               "它让方向一目了然，但不增加准确率。" + track
+               + ("（本周情景为补算：只用当时存档的预测参数重新模拟。）" if scenario.get("backfilled") else ""))
+
 col_a, col_b = st.columns([1, 5])
 if col_a.button("🔄 更新实际走势"):
     with st.spinner("下载最新 5 分钟数据…"):
@@ -44,15 +58,16 @@ if cov["n"]:
 else:
     col_b.caption("这一周还没有实际 K 线。")
 
-st.plotly_chart(ui.fan_figure(fan, bars, f"{p['week']} 这一周 · 5 分钟概率扇面（训练截止 {p['cutoff']} 收盘）"),
-                use_container_width=True)
+st.plotly_chart(ui.fan_figure(fan, bars, f"{p['week']} 这一周 · 5 分钟概率扇面（训练截止 {p['cutoff']} 收盘）",
+                              scenario), use_container_width=True)
 
 fomc_note = (f"FOMC 决议时刻（14:00–15:00）的波动按历史校准放大 {fan['fomc_multiplier']:.1f} 倍"
              f"（基于 {fan['fomc_events']} 次决议）。" if "fomc_multiplier" in fan else "")
 if "cpi_multiplier" in fan:
     fomc_note += (f"CPI 发布日（美东 08:30，开盘前）的开盘跳空放大 {fan['cpi_multiplier']:.1f} 倍"
                   f"（近 5 年 {fan['cpi_events']} 次发布）。")
-st.caption("浅色带 = 80% 区间，深色带 = 50% 区间，虚线 = 中位数，细线 = 随机抽取的模拟路径，橙红线 = 实际走势。"
+st.caption("粗线 = 主情景走势（绿涨红跌），同色浅带 = 主情景区间，点线 = 备选情景；"
+           "浅蓝带 = 全部路径的 80% 区间，深蓝带 = 50% 区间，蓝虚线 = 全部路径中位数，细线 = 随机抽取的模拟路径，橙红线 = 实际走势。"
            "扇面越往后越宽，表示越远越不确定；每天开盘的台阶是隔夜跳空。" + fomc_note)
 if p.get("latent"):
     lt = p["latent"]
@@ -71,6 +86,9 @@ with left:
         st.write(f"实际周收益 **{r['actual_return']:+.2%}**，实际波动 {r['actual_vol']:.2%}，"
                  f"{'✅ 落在' if r['in_weekly_80'] else '❌ 跑出'} 80% 区间；"
                  f"波动率对数误差 {r['log_vol_error']:+.2f}")
+        if "scenario_hit" in r:
+            st.write(f"主情景{'✅ 命中' if r['scenario_hit'] else '❌ 未命中'}方向，周五收盘"
+                     f"{'落在' if r['in_scenario_band'] else '不在'}主情景区间内")
 with right:
     st.subheader("预测时的特征快照")
     feats = pd.Series(p["features"], name="值").to_frame()

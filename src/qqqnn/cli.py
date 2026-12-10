@@ -35,6 +35,7 @@ def backtest(
     from qqqnn.tracking import Tracker
 
     cfg = load_config()
+    pool = cfg["multi_asset"]["enabled"] if pool is None else pool  # 名字上标明实际用的训练方式
     tracker = Tracker(cfg, "backtest")
     try:
         run_backtest(cfg, model, tracker, build_dataset(cfg, now_ny()), unlock_holdout, notes,

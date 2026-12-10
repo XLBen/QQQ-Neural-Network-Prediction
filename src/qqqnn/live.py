@@ -3,6 +3,7 @@
 - prediction.json  预测时写入，之后**不可修改**（铁律）
 - fan.json         扇面分位数与样本路径，同样不可修改
 - review.json      该周结束后写入：实际结果、命中情况、偏差
+- scenario.json    （仅限早于情景收束功能的周）按存档参数补算的情景；新周的情景直接在 fan.json 里
 """
 
 from __future__ import annotations
@@ -42,6 +43,25 @@ def save_prediction(cfg: dict, monday: pd.Timestamp, prediction: dict, fan: dict
     (d / "fan.json").write_text(json.dumps(fan), encoding="utf-8")
     (d / "prediction.json").write_text(json.dumps(prediction, ensure_ascii=False, indent=2), encoding="utf-8")
     return d
+
+
+def save_scenario(cfg: dict, monday: pd.Timestamp, scenario: dict) -> Path:
+    f = week_dir(cfg, monday) / "scenario.json"
+    if f.exists():
+        raise ArchiveExistsError(f"{f} 已存在，不可覆盖")
+    f.write_text(json.dumps(scenario), encoding="utf-8")
+    return f
+
+
+def week_scenario(cfg: dict, monday: pd.Timestamp, fan: dict | None = None) -> dict | None:
+    """一周的情景收束结果：优先取 fan.json 里的，其次取补算的 scenario.json。"""
+    if fan is None:
+        f = week_dir(cfg, monday) / "fan.json"
+        fan = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    if fan.get("scenarios"):
+        return fan["scenarios"]
+    f = week_dir(cfg, monday) / "scenario.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
 
 
 def load_week(cfg: dict, monday: pd.Timestamp) -> dict:
@@ -93,6 +113,12 @@ def review_week(cfg: dict, monday: pd.Timestamp, daily_adj: pd.Series, anchors: 
         "in_weekly_80": p["weekly_band80"][0] <= log_ret <= p["weekly_band80"][1],
         "actual_log_return": log_ret,
     }
+    sc = week_scenario(cfg, monday, w["fan"])
+    if sc is not None:
+        m = sc[sc["main"]]
+        close = p["S0"] * (1 + ret)
+        review.update(scenario_main=sc["main"], scenario_hit=(sc["main"] == "up") == (ret > 0),
+                      in_scenario_band=m["final_q25"] <= close <= m["final_q75"])
     if bars is not None:
         review["intraday"] = intraday_coverage(w["fan"], bars)
     (d / "review.json").write_text(json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8")

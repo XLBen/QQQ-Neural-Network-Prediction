@@ -74,8 +74,11 @@ def weekly_panel(cfg: dict) -> None:
 
 # —— 图表 ——
 
-def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "") -> go.Figure:
-    """虚化扇面 + 实际 5 分钟走势。横轴压缩掉夜间，按 K 线序号排列。"""
+SCENARIO = {"up": ("44,160,44", "偏涨"), "down": ("214,39,40", "偏跌")}
+
+
+def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "", scenario: dict | None = None) -> go.Figure:
+    """虚化扇面 + 情景收束主线 + 实际 5 分钟走势。横轴压缩掉夜间，按 K 线序号排列。"""
     times = pd.to_datetime(fan["times"])
     x = list(range(len(times)))
     hover = [t.strftime("%m-%d %H:%M") for t in times]
@@ -88,9 +91,26 @@ def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "") -> go.Figu
         fig.add_trace(go.Scatter(x=x, y=q[hi], mode="lines", line=dict(width=0), hoverinfo="skip", showlegend=False))
         fig.add_trace(go.Scatter(x=x, y=q[lo], mode="lines", line=dict(width=0), fill="tonexty",
                                  fillcolor=f"rgba({BAND},{a})", name=name, hoverinfo="skip"))
-    fig.add_trace(go.Scatter(x=x, y=q["0.50"], mode="lines", name="中位数",
-                             line=dict(color=f"rgb({BAND})", width=1.5, dash="dash"),
+    fig.add_trace(go.Scatter(x=x, y=q["0.50"], mode="lines", name="全部路径中位数",
+                             line=dict(color=f"rgba({BAND},0.6)", width=1, dash="dash"),
                              text=hover, hovertemplate="%{text}<br>中位数 %{y:.2f}<extra></extra>"))
+    if scenario:
+        main = scenario["main"]
+        alt = "down" if main == "up" else "up"
+        rgb, label = SCENARIO[main]
+        s = scenario[main]
+        fig.add_trace(go.Scatter(x=x, y=s["q75"], mode="lines", line=dict(width=0), hoverinfo="skip",
+                                 showlegend=False))
+        fig.add_trace(go.Scatter(x=x, y=s["q25"], mode="lines", line=dict(width=0), fill="tonexty",
+                                 fillcolor=f"rgba({rgb},0.15)", name=f"主情景区间（{label}）", hoverinfo="skip"))
+        a_rgb, a_label = SCENARIO[alt]
+        fig.add_trace(go.Scatter(x=x, y=scenario[alt]["median"], mode="lines",
+                                 name=f"备选：{a_label} {scenario[alt]['prob']:.0%}",
+                                 line=dict(color=f"rgba({a_rgb},0.6)", width=1, dash="dot"),
+                                 text=hover, hovertemplate="%{text}<br>备选 %{y:.2f}<extra></extra>"))
+        fig.add_trace(go.Scatter(x=x, y=s["median"], mode="lines", name=f"主情景：{label} {s['prob']:.0%}",
+                                 line=dict(color=f"rgb({rgb})", width=3),
+                                 text=hover, hovertemplate="%{text}<br>主情景 %{y:.2f}<extra></extra>"))
     fig.add_hline(y=fan["S0"], line=dict(color="gray", width=1, dash="dot"),
                   annotation_text=f"上周收盘 {fan['S0']:.2f}", annotation_position="top left")
     if bars is not None:

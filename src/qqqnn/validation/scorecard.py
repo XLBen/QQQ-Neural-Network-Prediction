@@ -15,7 +15,8 @@ COLUMNS = [
     "time", "run_id", "model", "period", "n_weeks",
     "auc_up", "brier_up", "brier_base", "brier_skill",
     "vol_mae_log", "vol_mae_naive", "auc_crash",
-    "strat_sharpe", "bh_sharpe", "strat_maxdd", "bh_maxdd", "notes",
+    "strat_sharpe", "bh_sharpe", "strat_maxdd", "bh_maxdd",
+    "dir_hit", "dir_hit_base", "notes",
 ]
 
 
@@ -54,6 +55,9 @@ def score(oof: pd.DataFrame, Y: pd.DataFrame, cost_bps: float) -> dict:
         "bh_sharpe": _sharpe(bh),
         "strat_maxdd": _maxdd((1 + strat).cumprod()),
         "bh_maxdd": _maxdd((1 + bh).cumprod()),
+        # 情景收束的方向命中率：p_up > 0.5 判为偏涨；对照「永远猜涨」
+        "dir_hit": float(((oof["p_up"] > 0.5) == y["y_up"].astype(bool)).mean()),
+        "dir_hit_base": float(y["y_up"].mean()),
     }
 
 
@@ -62,6 +66,8 @@ def append_experiment(cfg: dict, run_id: str, model: str, period: str, metrics: 
     new = not f.exists()
     row = {"time": datetime.now().isoformat(timespec="seconds"), "run_id": run_id,
            "model": model, "period": period, "notes": notes, **metrics}
+    if not new and f.open(encoding="utf-8").readline().strip().split(",") != COLUMNS:
+        pd.read_csv(f).reindex(columns=COLUMNS).to_csv(f, index=False)  # 新增指标列：旧行留空
     with f.open("a", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=COLUMNS)
         if new:

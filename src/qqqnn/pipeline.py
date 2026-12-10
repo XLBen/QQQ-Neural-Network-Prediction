@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from qqqnn import live
+from qqqnn.config import path
 from qqqnn.data import calendar, store
 from qqqnn.data.sources import fetch_all, load_intraday
 from qqqnn.fan import aci, intraday, simulate
@@ -138,9 +139,9 @@ def _calibrate(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame) -> dict:
             "M": M, "history": hist}
 
 
-def _fan(cfg: dict, ds: Dataset, monday: pd.Timestamp, pred: pd.Series, cal: dict) -> tuple[dict, float]:
+def _fan_inputs(cfg: dict, cutoff: pd.Timestamp, monday: pd.Timestamp) -> dict:
+    """扇面模拟的全部输入（日内占比、隔夜占比、FOMC/CPI 倍数、时间网格、起点价）。只用 cutoff 及之前的数据。"""
     f = cfg["fan"]
-    cutoff = ds.pred_anchor
     daily = store.load(cfg, "yahoo", "QQQ")
     daily = daily[daily.index <= cutoff]
     bars = load_intraday(cfg)
@@ -157,13 +158,41 @@ def _fan(cfg: dict, ds: Dataset, monday: pd.Timestamp, pred: pd.Series, cal: dic
     cpi_mult, cpi_n = intraday.gap_multiplier(daily, cutoff, calendar.cpi_days(), f["cpi_multiplier_fallback"],
                                               f["cpi_lookback_years"])
     grid = simulate.week_grid(monday)
-    shares = simulate.step_shares(grid, shares_slot, s_on, fomc_mult, cpi_mult)
-    paths = simulate.simulate_paths(S0, pred["p_up"], pred["vol"], cal["kappa"], cal["s_res"], shares,
-                                    f["student_t_df"], f["n_paths"])
-    fan = simulate.fan_summary(grid, paths, f["quantiles"], f["n_sample_paths"])
-    fan.update(S0=S0, overnight_share=s_on, slot_shares=np.round(shares_slot, 5).tolist(),
-               fomc_multiplier=fomc_mult, fomc_events=fomc_n, cpi_multiplier=cpi_mult, cpi_events=cpi_n)
+    return {"S0": S0, "grid": grid, "shares": simulate.step_shares(grid, shares_slot, s_on, fomc_mult, cpi_mult),
+            "meta": dict(overnight_share=s_on, slot_shares=np.round(shares_slot, 5).tolist(),
+                         fomc_multiplier=fomc_mult, fomc_events=fomc_n, cpi_multiplier=cpi_mult, cpi_events=cpi_n)}
+
+
+def _paths(cfg: dict, inp: dict, p_up: float, vol: float, kappa: float, s_res: float, S0: float) -> np.ndarray:
+    f = cfg["fan"]
+    return simulate.simulate_paths(S0, p_up, vol, kappa, s_res, inp["shares"], f["student_t_df"], f["n_paths"])
+
+
+def _fan(cfg: dict, ds: Dataset, monday: pd.Timestamp, pred: pd.Series, cal: dict) -> tuple[dict, float]:
+    f = cfg["fan"]
+    inp = _fan_inputs(cfg, ds.pred_anchor, monday)
+    S0 = inp["S0"]
+    paths = _paths(cfg, inp, pred["p_up"], pred["vol"], cal["kappa"], cal["s_res"], S0)
+    fan = simulate.fan_summary(inp["grid"], paths, f["quantiles"], f["n_sample_paths"])
+    fan.update(S0=S0, scenarios=simulate.scenarios(paths, S0), **inp["meta"])
     return fan, S0
+
+
+def backfill_scenario(cfg: dict, monday: pd.Timestamp) -> dict | None:
+    """给早于「情景收束」功能的存档周补算情景，写入新文件 scenario.json。
+
+    只用存档里的预测参数和截止日之前的数据，确定性地重新模拟；prediction.json、fan.json 不动。
+    """
+    w = live.load_week(cfg, monday)
+    p = w["prediction"]
+    if p is None or (w["fan"] or {}).get("scenarios") or live.week_scenario(cfg, monday) is not None:
+        return None
+    inp = _fan_inputs(cfg, pd.Timestamp(p["cutoff"]), pd.Timestamp(monday))
+    paths = _paths(cfg, inp, p["p_up"], p["vol"], p["kappa"], p["s_res"], p["S0"])
+    sc = simulate.scenarios(paths, p["S0"])
+    sc["backfilled"] = True
+    live.save_scenario(cfg, monday, sc)
+    return sc
 
 
 def _apply_latent(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame, raw: pd.Series) -> tuple[pd.Series, dict]:
@@ -177,6 +206,33 @@ def _apply_latent(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame, raw: pd.Series)
     info = {"z": {t: round(float(v), 5) for t, v in z.items()}, "n_live_weeks": len(res),
             "params": {t: {k: round(float(v), 4) for k, v in d.items()} for t, d in params.items()}}
     return fixed, info
+
+
+def main_track_record(cfg: dict) -> dict | None:
+    """主模型最近一次全量回测的方向命中率（情景收束的历史可信度），供前端展示。"""
+    f = path(cfg, "results") / "experiments.csv"
+    if not f.exists():
+        return None
+    df = pd.read_csv(f)
+    if "dir_hit" not in df:
+        return None
+    df = df[df["model"].isin([MAIN_MODEL, MAIN_MODEL + "[pool]"]) & df["dir_hit"].notna()]
+    if df.empty:
+        return None
+    r = df.iloc[-1]
+    return {"model": r["model"], "period": r["period"], "n_weeks": int(r["n_weeks"]),
+            "dir_hit": float(r["dir_hit"]), "dir_hit_base": float(r["dir_hit_base"])}
+
+
+def backfill_all(cfg: dict, tracker=None) -> int:
+    """给所有缺少情景的存档周补算 scenario.json。"""
+    n = 0
+    for monday in live.list_weeks(cfg):
+        if backfill_scenario(cfg, monday) is not None:
+            n += 1
+            if tracker is not None:
+                tracker.message(f"补算 {monday.date()} 这一周的情景收束（只用当时的存档参数）")
+    return n
 
 
 def review_completed(cfg: dict, now: datetime, tracker) -> list[dict]:
@@ -199,6 +255,7 @@ def run_weekly(cfg: dict, now: datetime | None = None, fetch: bool = True) -> st
         if fetch:
             tracker.status(stage="下载数据", progress=0.0)
             fetch_all(cfg, tracker.message)
+        backfill_all(cfg, tracker)
         review_completed(cfg, now, tracker)
         ds = build_dataset(cfg, now)
         expected_anchor, monday = calendar.target_week(now)

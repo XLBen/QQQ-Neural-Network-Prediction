@@ -46,3 +46,22 @@ def test_cpi_day_gap_is_amplified():
     intraday_part, gap = 0.7 / 78, 0.3
     expected = (intraday_part + 3 * gap) / (intraday_part + gap)
     assert cpi[thu_open] / cpi[wed_open] == pytest.approx(expected, rel=1e-6)
+
+
+def _paths(p_up: float, n: int = 4000) -> tuple[np.ndarray, float]:
+    g = simulate.week_grid(pd.Timestamp("2026-12-07"))
+    shares = simulate.step_shares(g, np.ones(78) / 78, 0.3, 1.0)
+    return simulate.simulate_paths(100.0, p_up, 0.03, 1.0, 0.3, shares, 4, n), 100.0
+
+
+@pytest.mark.parametrize("p_up", [0.3, 0.52, 0.7])
+def test_scenarios_split_paths_by_direction(p_up):
+    paths, S0 = _paths(p_up)
+    sc = simulate.scenarios(paths, S0)
+    assert sc["up"]["prob"] + sc["down"]["prob"] == pytest.approx(1.0)
+    assert abs(sc["up"]["prob"] - p_up) < 0.03
+    assert sc["up"]["final_median"] > S0 > sc["down"]["final_median"]
+    assert sc["main"] == ("up" if p_up >= 0.5 else "down")
+    m = sc[sc["main"]]
+    assert m["final_q25"] <= m["final_median"] <= m["final_q75"]
+    assert sc["weak"] == (abs(sc["up"]["prob"] - 0.5) < simulate.WEAK_STRENGTH)
