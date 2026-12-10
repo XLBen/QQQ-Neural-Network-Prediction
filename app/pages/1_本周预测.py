@@ -47,8 +47,14 @@ else:
 st.plotly_chart(ui.fan_figure(fan, bars, f"{p['week']} 这一周 · 5 分钟概率扇面（训练截止 {p['cutoff']} 收盘）"),
                 use_container_width=True)
 
+fomc_note = (f"FOMC 决议时刻（14:00–15:00）的波动按历史校准放大 {fan['fomc_multiplier']:.1f} 倍"
+             f"（基于 {fan['fomc_events']} 次决议）。" if "fomc_multiplier" in fan else "")
 st.caption("浅色带 = 80% 区间，深色带 = 50% 区间，虚线 = 中位数，细线 = 随机抽取的模拟路径，橙红线 = 实际走势。"
-           "扇面越往后越宽，表示越远越不确定；FOMC 决议时刻的波动被单独放大。")
+           "扇面越往后越宽，表示越远越不确定；每天开盘的台阶是隔夜跳空。" + fomc_note)
+if p.get("latent"):
+    lt = p["latent"]
+    st.info(f"隐变量 z 修正：上涨概率 {p['raw']['p_up']:.1%} → {p['p_up']:.1%}，"
+            f"波动率 {p['raw']['vol']:.2%} → {p['vol']:.2%}（z = {lt['z']}，基于 {lt['n_live_weeks']} 周实盘复盘）")
 
 left, right = st.columns(2)
 with left:

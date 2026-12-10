@@ -47,6 +47,12 @@ def load_panel(cfg: dict, cutoff: pd.Timestamp | None = None) -> Panel:
     return panel
 
 
+def enabled_features(cfg: dict, groups: list[str] | None = None) -> list[str]:
+    """按组展开启用的特征名。groups 为空时用 configs/features.yaml 的 enabled_groups。"""
+    f = cfg["features"]
+    return [n for g in (groups or f["enabled_groups"]) for n in f["groups"][g]]
+
+
 def build_daily_features(panel: Panel, names: list[str]) -> pd.DataFrame:
     cols = {}
     for n in names:
@@ -75,7 +81,7 @@ def build_dataset(cfg: dict, now: datetime) -> Dataset:
     pred_anchor = anchors[-1]
     # 截断到预测锚点：之后的任何数据都不参与特征和标签
     panel = {k: v[v.index <= pred_anchor] for k, v in panel.items()}
-    daily = build_daily_features(panel, cfg["features"]["enabled"])
+    daily = build_daily_features(panel, enabled_features(cfg))
     X_all = daily.reindex(anchors)
     X_all = X_all[X_all.index >= pd.Timestamp(cfg["sample_start"])]
     Y = make_targets(panel["QQQ"], anchors, cfg["targets"]["crash_threshold"])

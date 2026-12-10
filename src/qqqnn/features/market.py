@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from qqqnn.features.registry import feature, log_ret, rel_ret
+from qqqnn.features.registry import feature, log_ret, rel_ret, rolling_z
 
 W = 5  # 一周 5 个交易日
 
@@ -106,3 +106,30 @@ def _(p):
 def _(p):
     return rel_ret(p["HG=F"], p["GC=F"], 4 * W)
 
+
+
+# —— P3 补充：运输、公用事业、房地产、尾部风险、债市波动 ——
+
+@feature("itb_vs_spy_4w", ["ITB", "SPY"], "房屋建筑商相对大盘的 4 周超额收益（利率敏感、领先周期）")
+def _(p):
+    return rel_ret(p["ITB"], p["SPY"], 4 * W)
+
+
+@feature("djt_vs_spy_4w", ["^DJT", "SPY"], "道琼斯运输指数相对大盘的 4 周超额收益（道氏理论）")
+def _(p):
+    return rel_ret(p["^DJT"], p["SPY"], 4 * W)
+
+
+@feature("dju_vs_spy_4w", ["^DJU", "SPY"], "道琼斯公用事业指数相对大盘的 4 周超额收益（资金转向防守）")
+def _(p):
+    return rel_ret(p["^DJU"], p["SPY"], 4 * W)
+
+
+@feature("skew_z", ["^SKEW"], "SKEW 尾部风险指数的 1 年滚动 Z 分数")
+def _(p):
+    return rolling_z(p["^SKEW"])
+
+
+@feature("move_log", ["^MOVE"], "MOVE 美债波动率指数的对数")
+def _(p):
+    return np.log(p["^MOVE"])

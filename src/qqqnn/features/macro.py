@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 
+from qqqnn.data import calendar
 from qqqnn.features.registry import feature, rolling_z
 
 W = 5
@@ -32,3 +34,26 @@ def _(p):
 @feature("epu_z", ["USEPUINDXD"], "经济政策不确定性指数：近 4 周均值的 1 年滚动 Z 分数")
 def _(p):
     return rolling_z(np.log(p["USEPUINDXD"].clip(lower=1)).rolling(4 * W).mean())
+
+
+@feature("nfci", ["NFCI"], "芝加哥联储金融条件指数（>0 偏紧）")
+def _(p):
+    return p["NFCI"]
+
+
+@feature("nfci_chg_4w", ["NFCI"], "金融条件指数 4 周变化")
+def _(p):
+    return p["NFCI"] - p["NFCI"].shift(4 * W)
+
+
+# —— 政策代理：日程是事先公布的，提前知道不算未来信息 ——
+
+@feature("fomc_next_week", ["QQQ"], "下一周是否有 FOMC 议息决议（日程提前公布）")
+def _(p):
+    idx = p["QQQ"].index
+    next_monday = idx - pd.to_timedelta(idx.weekday, unit="D") + pd.Timedelta(days=7)
+    fomc = pd.DatetimeIndex(sorted(calendar.fomc_days()))
+    pos = fomc.searchsorted(next_monday)
+    nxt = fomc[np.minimum(pos, len(fomc) - 1)]
+    has = (pos < len(fomc)) & (nxt < next_monday + pd.Timedelta(days=5))
+    return pd.Series(has.astype(float), index=idx)

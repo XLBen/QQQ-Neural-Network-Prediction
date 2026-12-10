@@ -67,3 +67,34 @@ if aci_file.exists():
                             marker=dict(size=4, color=np.where(h["miss"] > 0, "#E4572E", "#4C78A8"))))
     f3.update_layout(title="每周的预测区间与实际收益（橙红点 = 跑出区间）", yaxis_tickformat=".0%", height=420)
     st.plotly_chart(f3, use_container_width=True)
+
+# —— 对照实验 A/B/C 与隐变量 z ——
+abl = [r for r in list_runs(cfg) if (r / "latent_z.parquet").exists()]
+if abl:
+    run_z = abl[0]
+    st.divider()
+    st.subheader(f"对照实验 A / B / C（{run_z.name}）")
+    st.markdown("**A** = 市场 + 宏观特征｜**B** = A + 政策代理（经济政策不确定性、FOMC 周）｜"
+                "**C** = B + 隐变量 z（用过去的样本外偏差修正预测，λ/β 逐年只用以前的数据拟合）。"
+                "三组在同一时间段上比较。")
+    if exp_file.exists():
+        t = exp[exp["run_id"] == run_z.name].set_index("model")
+        cols = ["period", "n_weeks", "auc_up", "brier_skill", "vol_mae_log", "vol_mae_naive", "auc_crash",
+                "strat_sharpe", "bh_sharpe"]
+        st.dataframe(t[cols].style.format(precision=4), use_container_width=True)
+    z = pd.read_parquet(run_z / "latent_z.parquet")
+    names = {"vol": "波动率偏差记忆", "up": "上涨方向偏差记忆", "crash": "大跌偏差记忆"}
+    fz = go.Figure()
+    for col, label in names.items():
+        if col not in z:
+            continue
+        fz.add_trace(go.Scatter(x=z.index, y=z[col], mode="lines", name=label))
+    fz.add_hline(y=0, line_dash="dot", line_color="gray")
+    fz.update_layout(title="隐变量 z 的时间曲线（>0：模型近期低估了实际值）", height=420)
+    st.plotly_chart(fz, use_container_width=True)
+    st.caption("z 是模型「看不见的力量」的估计：连续几周实际波动都比预测大，z_vol 就会升高，下周的波动预测随之上调。"
+               "这张图用全部样本外偏差拟合的 λ，仅作展示；评分卡里的 C 组用的是逐年滚动拟合的参数。")
+    p_file = run_z / "latent_params.parquet"
+    if p_file.exists():
+        with st.expander("每年滚动拟合的 λ（记忆长度）与 β（修正力度）"):
+            st.dataframe(pd.read_parquet(p_file).style.format(precision=3), use_container_width=True)

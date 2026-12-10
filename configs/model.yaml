@@ -24,3 +24,11 @@ mlp:
   seeds: [0, 1, 2, 3, 4]
   label_smoothing: 0.05
   loss_weights: {up: 1.0, crash: 0.5, vol: 0.5}
+
+# 隐变量 z（models/latent.py）：每个任务 2 个参数（记忆 λ、修正力度 β）。
+# enabled 由 A/B/C 对照实验决定，改动需登记 docs/DECISIONS.md。
+latent:
+  enabled: true
+  tasks: [vol, crash]   # 方向任务不修正：对照实验显示会拟合噪声（见 DECISIONS.md）
+  lambda_grid: [0.0, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95]
+  beta_bound: 5.0

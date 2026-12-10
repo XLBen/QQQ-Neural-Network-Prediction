@@ -44,6 +44,24 @@ def backtest(
 
 
 @app.command()
+def ablation(notes: str = typer.Option("ablation", help="写入 experiments.csv 的备注")):
+    """对照实验：A 市场+宏观 / B 加政策代理 / C 再加隐变量 z。"""
+    from qqqnn.data.calendar import now_ny
+    from qqqnn.features.build import build_dataset
+    from qqqnn.pipeline import run_ablation
+    from qqqnn.tracking import Tracker
+
+    cfg = load_config()
+    tracker = Tracker(cfg, "ablation")
+    try:
+        run_ablation(cfg, tracker, build_dataset(cfg, now_ny()), notes)
+        tracker.close(ok=True)
+    except Exception as e:
+        tracker.close(ok=False, error=repr(e))
+        raise
+
+
+@app.command()
 def weekly(
     now: str = typer.Option(None, help="模拟的当前美东时间，如 2026-12-12T10:00（默认为真实时间）"),
     no_fetch: bool = typer.Option(False, help="不下载新数据，直接用本地缓存"),

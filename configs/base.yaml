@@ -19,8 +19,13 @@ data:
     XLP: {}
     HYG: {}
     IEF: {}
+    ITB: {}
+    "^DJT": {}
+    "^DJU": {}
     "^VIX": {}
     "^VIX3M": {}
+    "^SKEW": {}
+    "^MOVE": {}
     "HG=F": {}
     "GC=F": {}
     "DX-Y.NYB": {lag_days: 1}
@@ -31,10 +36,15 @@ data:
     DGS2: {lag_days: 1}         # 2 年期国债收益率
     ICSA: {lag_days: 5}         # 初请失业金，观测日为周六，下周四公布
     USEPUINDXD: {lag_days: 1}   # 经济政策不确定性指数（日度）
+    NFCI: {lag_days: 5}         # 芝加哥联储金融条件指数，观测日为周五，下周三公布
   intraday:
     symbol: QQQ
     interval: 5m
     period: 60d                 # yfinance 的 5 分钟数据最多约 60 天；每次拉取会与本地合并累积
+  alpaca:                       # 5 分钟长历史；密钥在 .env
+    base_url: https://data.alpaca.markets
+    feed: sip                   # 全市场成交；免费账户只限制最近 15 分钟
+    start: "2016-01-04"
 
 sample_start: "2008-01-01"      # 周度样本起点（特征需要约 1 年的滚动窗口预热）
 
@@ -56,7 +66,8 @@ fan:
   target_coverage: 0.8          # ACI 目标：80% 扇面带的真实覆盖率
   aci_gamma: 0.02               # ACI 学习率
   overnight_lookback_years: 3   # 估计隔夜跳空占比用的历史长度
-  fomc_multiplier: 3.0          # 议息会议日 14:00-15:00 的波动放大倍数（P3 用数据校准）
+  intraday_lookback_years: 3    # 估计日内 U 型形状用的历史长度
+  fomc_multiplier_fallback: 3.0 # FOMC 日 14:00-15:00 波动倍数：默认用 5 分钟历史校准，样本不足时用此值
 
 strategy:
   cost_bps: 2                   # 每次调仓的单边成本（基点）

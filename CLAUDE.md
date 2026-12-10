@@ -6,7 +6,7 @@
 
 每周五收盘后，用历史数据训练的多任务神经网络预测 QQQ **下一周**的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据每周偏差自我校准。配套 Streamlit 前端：看训练过程、回测评分、本周预测与实际走势的叠加。
 
-**当前阶段**：P0 + P1 + P2（端到端链路、前端、每周按钮）已完成。下一步是 P3（Alpaca 5 分钟历史、补全特征、隐变量 z）。路线图见 `docs/METHODOLOGY.md` 末尾。
+**当前阶段**：P0–P3 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、29 个分组特征、隐变量 z 只修正波动率与大跌）。下一步是 P3.5（多资产联合训练、CPI 事件）。路线图见 `docs/METHODOLOGY.md` 末尾。
 
 ## 铁律（违反即视为 bug）
 
@@ -26,7 +26,7 @@
 ## 架构地图
 
 ```
-configs/            base.yaml（数据、切分、扇面参数）  model.yaml（超参数）  features.yaml（启用的特征）
+configs/            base.yaml（数据、切分、扇面参数）  model.yaml（超参数、latent 开关）  features.yaml（特征分组）
                     events/holidays.csv  events/fomc.csv（每年年底补充下一年）
 src/qqqnn/
   config.py         读取配置和 .env，项目里唯一的配置入口
@@ -35,7 +35,8 @@ src/qqqnn/
   targets.py        下周收益、涨跌、波动率、大跌标签
   validation/       splits.py（滚动前推 + purge/embargo + 保留集锁）  scorecard.py（评分卡 → experiments.csv）
   models/           base.py（接口与注册表）  baselines.py  gbm.py  nn.py（多任务 MLP + 深度集成）
-  fan/              intraday.py（日内 U 型）  simulate.py（蒙特卡洛路径）  aci.py（自适应宽度）
+                    latent.py（隐变量 z：用样本外偏差修正预测，每任务 2 个参数）
+  fan/              intraday.py（日内 U 型、FOMC 倍数校准）  simulate.py（蒙特卡洛路径）  aci.py（自适应宽度）
   tracking.py       训练进度 → results/runs/<id>/progress.jsonl、status.json
   live.py           每周预测存档与复盘 → results/live/<周一>/
   pipeline.py       唯一的流程编排处：run_backtest / run_weekly
@@ -58,7 +59,7 @@ results/            experiments.csv（入库）  live/（入库）  runs/（不�
 **加一个特征**
 1. 在 `features/market.py` 或 `macro.py` 用 `@feature("名称", [依赖序列], "中文说明")` 写函数，只用只看过去的运算
 2. 依赖的数据序列不在 `configs/base.yaml` 里时，先加进去，并设置正确的 `lag_days`
-3. 在 `configs/features.yaml` 启用
+3. 在 `configs/features.yaml` 放进合适的组（market / macro / policy）
 4. `uv run pytest`（自动检查泄漏）→ `uv run qqq backtest --notes "加入 xxx"` → 对比评分卡 → 记入 DECISIONS.md
 
 **加一个数据源**
@@ -84,6 +85,7 @@ uv run pytest                    # 测试（必须全部通过）
 uv run ruff check .              # 代码检查
 uv run qqq fetch                 # 更新数据
 uv run qqq backtest --notes "…"  # 回测四个模型，写入 experiments.csv
+uv run qqq ablation              # 对照实验 A（市场+宏观）/ B（+政策）/ C（+隐变量 z）
 uv run qqq weekly                # 每周流程（等同前端按钮）；--now 2026-12-12T10:00 可模拟时间
 uv run qqq app                   # 启动前端 http://localhost:8501
 ```
@@ -92,6 +94,7 @@ uv run qqq app                   # 启动前端 http://localhost:8501
 
 - 标识符用英文，注释、文档、前端文案用中文
 - 函数尽量是纯函数；配置通过参数 `cfg` 传入，不读全局状态
+- 5 分钟数据：Alpaca 为主（`.env` 密钥），Yahoo 只补最近一段且不覆盖已有数据；FOMC 和休市日历每年年底补充下一年（`configs/events/`）
 - 时间一律用美东时间、无时区的 `pandas.Timestamp`；周用「周一日期」标识，锚点用「该周最后一个交易日」
 - 新代码要有类型标注；保持 `ruff check` 通过
 

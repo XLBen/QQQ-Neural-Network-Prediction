@@ -108,3 +108,19 @@ def live_records(cfg: dict) -> pd.DataFrame:
             rows.append({"anchor": pd.Timestamp(w["prediction"]["cutoff"]), "p_up": w["prediction"]["p_up"],
                          "vol": w["prediction"]["vol"], "actual": w["review"]["actual_log_return"]})
     return pd.DataFrame(rows).set_index("anchor") if rows else pd.DataFrame(columns=["p_up", "vol", "actual"])
+
+
+def live_residuals(cfg: dict) -> pd.DataFrame:
+    """已复盘实盘周的**未修正**模型偏差（隐变量 z 的输入），列 up/crash/vol，按周锚点排序。"""
+    rows = []
+    for m in list_weeks(cfg):
+        w = load_week(cfg, m)
+        if not w["review"]:
+            continue
+        p, r = w["prediction"], w["review"]
+        raw = p.get("raw", p)  # 早期存档没有 raw 字段，当时也没有修正
+        rows.append({"anchor": pd.Timestamp(p["cutoff"]),
+                     "up": float(r["actual_up"]) - raw["p_up"],
+                     "crash": float(r["actual_crash"]) - raw["p_crash"],
+                     "vol": float(np.log(r["actual_vol"]) - np.log(raw["vol"]))})
+    return pd.DataFrame(rows).set_index("anchor") if rows else pd.DataFrame(columns=["up", "crash", "vol"])

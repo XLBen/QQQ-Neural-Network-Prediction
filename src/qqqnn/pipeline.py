@@ -1,11 +1,13 @@
 """流程编排：唯一把各模块串起来的地方。CLI 和前端按钮都调用这里。
 
 run_backtest  滚动前推回测 → 样本外预测（OOF）→ 评分卡 → experiments.csv
+run_ablation  对照实验 A（市场+宏观）/ B（+政策代理）/ C（+隐变量 z）
 run_weekly    拉数据 → 复盘已结束的周 → 回测（为 ACI 提供样本外偏差）→ 正式训练 → 预测 → 扇面 → 存档
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 import numpy as np
@@ -15,7 +17,8 @@ from qqqnn import live
 from qqqnn.data import calendar, store
 from qqqnn.data.sources import fetch_all, load_intraday
 from qqqnn.fan import aci, intraday, simulate
-from qqqnn.features.build import Dataset, build_dataset
+from qqqnn.features.build import Dataset, build_dataset, enabled_features
+from qqqnn.models import latent
 from qqqnn.models.base import make_model
 from qqqnn.models.baselines import naive_vol
 from qqqnn.tracking import Tracker
@@ -27,20 +30,24 @@ BASELINES = ["always_up", "logistic", "gbm"]
 
 
 def run_backtest(cfg: dict, models: list[str], tracker, ds: Dataset,
-                 unlock_holdout: bool = False, notes: str = "") -> dict[str, pd.DataFrame]:
+                 unlock_holdout: bool = False, notes: str = "", suffix: str = "",
+                 record: bool = True) -> dict[str, pd.DataFrame]:
+    """suffix 用于区分同一模型的不同配置（如对照实验的 [A]/[B]）；record=False 时不写评分卡。"""
     folds = walk_forward(ds.Y, cfg, unlock_holdout)
     total, done = len(folds) * len(models), 0
     oofs = {}
-    for name in models:
+    for base_name in models:
+        name = base_name + suffix
         parts = []
         for fold in folds:
+            tag = fold.name + suffix
             tracker.status(stage=f"回测 {name}：测试年份 {fold.name}", progress=done / total,
-                           model=name, fold=fold.name)
+                           model=name, fold=tag)
             if not unlock_holdout:
                 assert_no_holdout(fold.test, cfg)
-            m = make_model(name, cfg)
+            m = make_model(base_name, cfg)
             m.fit(ds.X.loc[fold.train], ds.Y.loc[fold.train], ds.X.loc[fold.val], ds.Y.loc[fold.val],
-                  tracker, fold.name)
+                  tracker, tag)
             pred = m.predict(ds.X.loc[fold.test])
             ytr = ds.Y.loc[fold.train.union(fold.val)]
             pred["base_up"] = ytr["y_up"].mean()
@@ -51,15 +58,46 @@ def run_backtest(cfg: dict, models: list[str], tracker, ds: Dataset,
             done += 1
         oof = pd.concat(parts)
         oofs[name] = oof
-        if isinstance(tracker, Tracker):
-            oof.join(ds.Y).to_parquet(tracker.dir / f"oof_{name}.parquet")
-        metrics = scorecard.score(oof, ds.Y, cfg["strategy"]["cost_bps"])
-        period = f"{folds[0].name}-{folds[-1].name}"
-        scorecard.append_experiment(cfg, tracker.run_id, name, period, metrics, notes)
-        tracker.log(kind="model_done", model=name, period=period, **metrics)
-        tracker.message(f"{name}：AUC={metrics['auc_up']:.3f}  Brier 技能={metrics['brier_skill']:+.4f}  "
-                        f"波动率误差={metrics['vol_mae_log']:.3f}（朴素 {metrics['vol_mae_naive']:.3f}）")
+        if record:
+            _record(cfg, tracker, name, oof, ds.Y, f"{folds[0].name}-{folds[-1].name}", notes)
     return oofs
+
+
+def _record(cfg: dict, tracker, name: str, oof: pd.DataFrame, Y: pd.DataFrame, period: str, notes: str) -> dict:
+    """保存 OOF、写评分卡、打日志。"""
+    if isinstance(tracker, Tracker):
+        oof.join(Y).to_parquet(tracker.dir / f"oof_{name}.parquet")
+    metrics = scorecard.score(oof, Y, cfg["strategy"]["cost_bps"])
+    scorecard.append_experiment(cfg, tracker.run_id, name, period, metrics, notes)
+    tracker.log(kind="model_done", model=name, period=period, **metrics)
+    tracker.message(f"{name}：AUC={metrics['auc_up']:.3f}  Brier 技能={metrics['brier_skill']:+.4f}  "
+                    f"波动率误差={metrics['vol_mae_log']:.3f}（朴素 {metrics['vol_mae_naive']:.3f}）  "
+                    f"大跌 AUC={metrics['auc_crash']:.3f}")
+    return metrics
+
+
+def run_ablation(cfg: dict, tracker, ds: Dataset, notes: str = "ablation") -> dict[str, pd.DataFrame]:
+    """对照实验。三组在同一时间段（第一个测试年之后）上比较，因为 C 需要一年热身。"""
+    groups = cfg["features"]["enabled_groups"]
+    cols_a = enabled_features(cfg, [g for g in groups if g != "policy"])
+    ds_a = replace(ds, X=ds.X[cols_a], X_pred=ds.X_pred[cols_a])
+    oof_a = run_backtest(cfg, [MAIN_MODEL], tracker, ds_a, suffix="[A]", record=False)[MAIN_MODEL + "[A]"]
+    oof_b = run_backtest(cfg, [MAIN_MODEL], tracker, ds, suffix="[B]", record=False)[MAIN_MODEL + "[B]"]
+    tracker.status(stage="拟合隐变量 z（逐年滚动）")
+    lcfg = cfg["models"]["latent"]
+    oof_c, params = latent.nested_correct(oof_b, ds.Y, lcfg)
+    if isinstance(tracker, Tracker):
+        params.to_parquet(tracker.dir / "latent_params.parquet")
+        full = latent.fit_params(oof_b, ds.Y, lcfg["lambda_grid"], lcfg["beta_bound"], lcfg["tasks"])
+        z = latent.states(latent.residuals(oof_b, ds.Y), full)[list(lcfg["tasks"])]  # 只保存会修正的任务
+        z.to_parquet(tracker.dir / "latent_z.parquet")
+    span = oof_c.index
+    period = f"{span[0].year}-{span[-1].year}"
+    out = {}
+    for tag, oof in (("A", oof_a), ("B", oof_b), ("C", oof_c)):
+        out[tag] = oof.loc[span]
+        _record(cfg, tracker, f"{MAIN_MODEL}[{tag}]", out[tag], ds.Y, period, notes)
+    return out
 
 
 def _calibrate(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame) -> dict:
@@ -86,15 +124,34 @@ def _fan(cfg: dict, ds: Dataset, monday: pd.Timestamp, pred: pd.Series, cal: dic
     if bars is not None:
         bars = bars[bars.index.normalize() <= cutoff]
     S0 = float(bars["Close"].iloc[-1]) if bars is not None and len(bars) else float(daily["Close"].iloc[-1])
-    shares_slot = intraday.slot_shares(bars, cutoff) if bars is not None else np.ones(78) / 78
+    fomc = calendar.fomc_days()
+    if bars is not None:
+        shares_slot = intraday.slot_shares(bars, cutoff, f["intraday_lookback_years"], fomc)
+        fomc_mult, fomc_n = intraday.fomc_multiplier(bars, cutoff, fomc, fallback=f["fomc_multiplier_fallback"])
+    else:
+        shares_slot, fomc_mult, fomc_n = np.ones(78) / 78, f["fomc_multiplier_fallback"], 0
     s_on = intraday.overnight_share(daily, cutoff, f["overnight_lookback_years"])
     grid = simulate.week_grid(monday)
-    shares = simulate.step_shares(grid, shares_slot, s_on, f["fomc_multiplier"])
+    shares = simulate.step_shares(grid, shares_slot, s_on, fomc_mult)
     paths = simulate.simulate_paths(S0, pred["p_up"], pred["vol"], cal["kappa"], cal["s_res"], shares,
                                     f["student_t_df"], f["n_paths"])
     fan = simulate.fan_summary(grid, paths, f["quantiles"], f["n_sample_paths"])
-    fan.update(S0=S0, overnight_share=s_on, slot_shares=np.round(shares_slot, 5).tolist())
+    fan.update(S0=S0, overnight_share=s_on, slot_shares=np.round(shares_slot, 5).tolist(),
+               fomc_multiplier=fomc_mult, fomc_events=fomc_n)
     return fan, S0
+
+
+def _apply_latent(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame, raw: pd.Series) -> tuple[pd.Series, dict]:
+    """用全部样本外偏差拟合 λ、β；隐状态只从实盘复盘的偏差递推（项目启动时为 0）。"""
+    lcfg = cfg["models"]["latent"]
+    params = latent.fit_params(oof, Y, lcfg["lambda_grid"], lcfg["beta_bound"], lcfg["tasks"])
+    res = live.live_residuals(cfg)
+    z = {t: (latent.state(res[t], params[t]["lam"]).attrs["next"] if len(res) else 0.0) for t in latent.TASKS}
+    frame = raw.to_frame().T
+    fixed = latent.apply(frame, pd.DataFrame([z], index=frame.index), params).iloc[0]
+    info = {"z": {t: round(float(v), 5) for t, v in z.items()}, "n_live_weeks": len(res),
+            "params": {t: {k: round(float(v), 4) for k, v in d.items()} for t, d in params.items()}}
+    return fixed, info
 
 
 def review_completed(cfg: dict, now: datetime, tracker) -> list[dict]:
@@ -131,7 +188,12 @@ def run_weekly(cfg: dict, now: datetime | None = None, fetch: bool = True) -> st
         tracker.message(f"训练截止 {ds.pred_anchor.date()} 收盘，预测 {monday.date()} 这一周；"
                         f"样本 {len(ds.X)} 周，特征 {ds.X.shape[1]} 个")
         oofs = run_backtest(cfg, [MAIN_MODEL, *BASELINES], tracker, ds, notes="weekly")
-        cal = _calibrate(cfg, oofs[MAIN_MODEL], ds.Y)
+        lcfg = cfg["models"]["latent"]
+        oof_main = oofs[MAIN_MODEL]
+        if lcfg["enabled"]:
+            # ACI 要用「修正后」的样本外预测，才与实际发布的预测一致
+            oof_main, _ = latent.nested_correct(oof_main, ds.Y, lcfg)
+        cal = _calibrate(cfg, oof_main, ds.Y)
         cal["history"].to_parquet(tracker.dir / "aci_history.parquet")
         tracker.message(f"ACI：原始 80% 区间覆盖率 {cal['raw_coverage']:.1%}，校准后 {cal['aci_coverage']:.1%}，"
                         f"宽度系数 κ={cal['kappa']:.2f}")
@@ -144,7 +206,12 @@ def run_weekly(cfg: dict, now: datetime | None = None, fetch: bool = True) -> st
             m.fit(ds.X.loc[fold.train], ds.Y.loc[fold.train], ds.X.loc[fold.val], ds.Y.loc[fold.val],
                   tracker, "live")
             preds[name] = m.predict(ds.X_pred).iloc[0]
-        p = preds[MAIN_MODEL]
+        raw = preds[MAIN_MODEL]
+        p, latent_info = raw, None
+        if lcfg["enabled"]:
+            p, latent_info = _apply_latent(cfg, oofs[MAIN_MODEL], ds.Y, raw)
+            tracker.message(f"隐变量 z：{latent_info['z']}，上涨概率 {raw['p_up']:.1%} → {p['p_up']:.1%}，"
+                            f"波动 {raw['vol']:.2%} → {p['vol']:.2%}")
 
         tracker.status(stage="生成扇面", progress=0.98)
         fan, S0 = _fan(cfg, ds, monday, p, cal)
@@ -156,6 +223,8 @@ def run_weekly(cfg: dict, now: datetime | None = None, fetch: bool = True) -> st
             "vol": float(p["vol"]), "p_up_std": float(p["p_up_std"]), "S0": S0,
             "kappa": cal["kappa"], "alpha": cal["alpha"], "s_res": cal["s_res"],
             "weekly_band80": [float(lo), float(hi)],
+            "raw": {c: float(raw[c]) for c in ("p_up", "p_crash", "vol")},
+            "latent": latent_info,
             "baselines": {k: {c: float(v[c]) for c in ("p_up", "p_crash", "vol")} for k, v in preds.items()},
             "features": {k: (None if pd.isna(v) else float(v)) for k, v in ds.X_pred.iloc[0].items()},
         }
