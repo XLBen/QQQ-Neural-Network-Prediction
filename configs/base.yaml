@@ -1,0 +1,62 @@
+# 项目基础配置。改实验参数优先改这里，而不是改代码。
+
+paths:
+  data_raw: data/raw
+  results: results
+
+data:
+  daily_start: "2005-01-01"
+  # Yahoo 日线。lag_days：该序列相对美股收盘要额外滞后几个交易日才算「已知」
+  # 外汇/美元指数的日线收盘晚于美股 16:00，所以滞后 1 天，杜绝未来信息。
+  yahoo_daily:
+    QQQ: {}
+    SPY: {}
+    RSP: {}
+    IWM: {}
+    SMH: {}
+    KRE: {}
+    XLY: {}
+    XLP: {}
+    HYG: {}
+    IEF: {}
+    "^VIX": {}
+    "^VIX3M": {}
+    "HG=F": {}
+    "GC=F": {}
+    "DX-Y.NYB": {lag_days: 1}
+    "JPY=X": {lag_days: 1}
+  # FRED 公开 CSV。lag_days：观测日期之后多少个自然日才公布
+  fred:
+    DGS10: {lag_days: 1}        # 10 年期国债收益率，次日公布
+    DGS2: {lag_days: 1}         # 2 年期国债收益率
+    ICSA: {lag_days: 5}         # 初请失业金，观测日为周六，下周四公布
+    USEPUINDXD: {lag_days: 1}   # 经济政策不确定性指数（日度）
+  intraday:
+    symbol: QQQ
+    interval: 5m
+    period: 60d                 # yfinance 的 5 分钟数据最多约 60 天；每次拉取会与本地合并累积
+
+sample_start: "2008-01-01"      # 周度样本起点（特征需要约 1 年的滚动窗口预热）
+
+validation:
+  first_test_year: 2013
+  last_test_year: 2023
+  embargo_weeks: 1              # 训练集与测试集之间空出的周数
+  inner_val_weeks: 104          # 训练集末尾留作早停验证的周数
+  holdout_start: "2024-01-01"   # 锁定保留集起点：评估默认不可访问
+
+targets:
+  crash_threshold: -0.03        # 下周收益低于此值记为「大跌」
+
+fan:
+  n_paths: 2000
+  n_sample_paths: 40            # 图上显示的半透明样本路径条数
+  quantiles: [0.1, 0.25, 0.5, 0.75, 0.9]
+  student_t_df: 4               # 单步噪声的肥尾程度
+  target_coverage: 0.8          # ACI 目标：80% 扇面带的真实覆盖率
+  aci_gamma: 0.02               # ACI 学习率
+  overnight_lookback_years: 3   # 估计隔夜跳空占比用的历史长度
+  fomc_multiplier: 3.0          # 议息会议日 14:00-15:00 的波动放大倍数（P3 用数据校准）
+
+strategy:
+  cost_bps: 2                   # 每次调仓的单边成本（基点）

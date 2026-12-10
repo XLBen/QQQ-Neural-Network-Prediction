@@ -1,0 +1,108 @@
+# CLAUDE.md：QQQ 神经网络预测
+
+本文件约束对本项目的**所有修改**，对人和 Claude 同样适用。修改前先读完；与本文件冲突的需求，先在 `docs/DECISIONS.md` 登记理由再动手。
+
+## 项目一句话
+
+每周五收盘后，用历史数据训练的多任务神经网络预测 QQQ **下一周**的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据每周偏差自我校准。配套 Streamlit 前端：看训练过程、回测评分、本周预测与实际走势的叠加。
+
+**当前阶段**：P0 + P1 + P2（端到端链路、前端、每周按钮）已完成。下一步是 P3（Alpaca 5 分钟历史、补全特征、隐变量 z）。路线图见 `docs/METHODOLOGY.md` 末尾。
+
+## 铁律（违反即视为 bug）
+
+1. **不准用未来信息**。特征只能用「该周最后一个交易日收盘时已公开」的数据：
+   - Yahoo 序列按 `lag_days` 后移交易日；FRED 序列按「观测日 + lag_days = 公布日」对齐（`features/build.py`）
+   - 特征函数只能用 `rolling` / `shift(正数)` 等只看过去的运算，**禁止** `shift(负数)`、`center=True`、全样本统计量
+2. **不准打乱时间顺序**做切分；标准化、填补缺失等统计量**只在训练集上拟合**（`models/base.py: Prep`）。
+3. **保留集锁**：`holdout_start`（2024-01-01）以后的周默认不能用于**评估**。确需评估时加 `--unlock-holdout`，并先在 `docs/DECISIONS.md` 登记原因；而且只能打开一次。正式的每周模型可以用全部历史训练。
+4. **预测存档不可修改**：`results/live/<周>/prediction.json`、`fan.json` 写入后不得覆盖或编辑，复盘只能新写 `review.json`。
+5. **改模型要用数据说话**：改特征、超参数、模型结构，必须跑 `uv run qqq backtest`，结果自动写入 `results/experiments.csv`，评分卡变好才保留，并在 DECISIONS.md 记一笔。失败的实验也要保留记录。
+6. **每周按钮只能用固定超参数重训**，不得在按钮流程里调参或改结构。
+7. 喂给 ACI（以及将来的隐变量 z）的偏差必须是**样本外**偏差（walk-forward 的 OOF 或实盘复盘），不能用训练集上的拟合误差。
+8. **仓库是公开的**：密钥只放 `.env`（已被 gitignore），代码、配置、日志、提交信息里都不能出现密钥。
+
+`tests/test_leakage.py` 守护第 1、2、3 条。任何改动后 `uv run pytest` 必须全部通过；新增特征会被自动纳入防泄漏测试。
+
+## 架构地图
+
+```
+configs/            base.yaml（数据、切分、扇面参数）  model.yaml（超参数）  features.yaml（启用的特征）
+                    events/holidays.csv  events/fomc.csv（每年年底补充下一年）
+src/qqqnn/
+  config.py         读取配置和 .env，项目里唯一的配置入口
+  data/             sources.py（数据源注册表）  store.py（parquet 缓存）  calendar.py（交易日历、周锚点、事件）
+  features/         registry.py（@feature 注册表）  market.py  macro.py  build.py（周度对齐 → Dataset）
+  targets.py        下周收益、涨跌、波动率、大跌标签
+  validation/       splits.py（滚动前推 + purge/embargo + 保留集锁）  scorecard.py（评分卡 → experiments.csv）
+  models/           base.py（接口与注册表）  baselines.py  gbm.py  nn.py（多任务 MLP + 深度集成）
+  fan/              intraday.py（日内 U 型）  simulate.py（蒙特卡洛路径）  aci.py（自适应宽度）
+  tracking.py       训练进度 → results/runs/<id>/progress.jsonl、status.json
+  live.py           每周预测存档与复盘 → results/live/<周一>/
+  pipeline.py       唯一的流程编排处：run_backtest / run_weekly
+  cli.py            命令行入口
+app/                Streamlit 前端（Home.py + pages/），ui.py 为公共图表与按钮
+tests/              防泄漏、扇面、ACI 测试
+results/            experiments.csv（入库）  live/（入库）  runs/（不入库）
+```
+
+数据流：`fetch → data/raw → build_dataset（周度 X/Y）→ walk_forward 回测（OOF）→ ACI 校准 → 正式训练 → 预测 → 扇面 → results/live`
+
+## 前端规则
+
+- `app/` 只做两件事：**读取** `results/`、`data/raw/` 并画图；**调用** `qqqnn` 里的函数（如 `pipeline`、`live`、`scorecard`）。
+- 不在 `app/` 里写任何计算逻辑（指标、模型、数据处理）。需要新数字时，先在 `src/qqqnn/` 里加函数，再由页面调用。
+- 训练在独立子进程中运行（`ui.start_weekly`），前端通过 `progress.jsonl` / `status.json` 轮询，二者解耦。
+
+## 常见修改的标准步骤
+
+**加一个特征**
+1. 在 `features/market.py` 或 `macro.py` 用 `@feature("名称", [依赖序列], "中文说明")` 写函数，只用只看过去的运算
+2. 依赖的数据序列不在 `configs/base.yaml` 里时，先加进去，并设置正确的 `lag_days`
+3. 在 `configs/features.yaml` 启用
+4. `uv run pytest`（自动检查泄漏）→ `uv run qqq backtest --notes "加入 xxx"` → 对比评分卡 → 记入 DECISIONS.md
+
+**加一个数据源**
+1. 在 `data/sources.py` 写 `fetch_xxx(cfg, log)`，结果用 `store.save` 写入缓存，并注册到 `FETCHERS`
+2. 在 `configs/base.yaml` 加配置；密钥通过 `config.secret("NAME")` 读取，并在 `.env.example` 里加空占位
+3. 在 `features/build.py: load_panel` 里接入，明确「公布时间」的对齐方式
+
+**加一个模型**
+1. 新建 `models/xxx.py`，继承 `Model`，实现 `fit/predict`（输出 `p_up, p_crash, vol, p_up_std` 四列），用 `@register("xxx")` 注册
+2. 在 `models/base.py: make_model` 的导入行加上模块；在 `configs/model.yaml` 加超参数
+3. 训练循环里用 `tracker.log(kind="epoch", ...)` 记录进度，前端就能画出来
+4. `uv run qqq backtest --model xxx` 对比；要替换主模型时改 `pipeline.MAIN_MODEL` 并登记 DECISIONS.md
+
+**加一个前端图表**：数据计算放在 `src/qqqnn/`，图表放在对应页面或 `app/ui.py`。
+
+**改验证切分**：只改 `configs/base.yaml` 的 `validation`；改动后之前的 experiments.csv 结果不再可比，要在 notes 和 DECISIONS.md 里注明。
+
+## 常用命令
+
+```bash
+uv sync                          # 安装依赖（Python 3.12，torch < 2.10 以兼容 macOS 13）
+uv run pytest                    # 测试（必须全部通过）
+uv run ruff check .              # 代码检查
+uv run qqq fetch                 # 更新数据
+uv run qqq backtest --notes "…"  # 回测四个模型，写入 experiments.csv
+uv run qqq weekly                # 每周流程（等同前端按钮）；--now 2026-12-12T10:00 可模拟时间
+uv run qqq app                   # 启动前端 http://localhost:8501
+```
+
+## 代码约定
+
+- 标识符用英文，注释、文档、前端文案用中文
+- 函数尽量是纯函数；配置通过参数 `cfg` 传入，不读全局状态
+- 时间一律用美东时间、无时区的 `pandas.Timestamp`；周用「周一日期」标识，锚点用「该周最后一个交易日」
+- 新代码要有类型标注；保持 `ruff check` 通过
+
+## 复杂度预算
+
+- **暂不引入**：扩散模型、专家混合、EWC、MAML、新闻 NLP、社交媒体抓取、MLflow、数据库、独立 JS 前端工程。需要时先在 DECISIONS.md 论证。
+- 新增依赖或新的顶层模块，必须在 DECISIONS.md 写明理由和替代方案。
+- 神经网络保持小容量（1–2 层、几十个神经元）。加大容量要有回测证据。
+
+## 文档同步
+
+- 方法论变化 → 更新 `docs/METHODOLOGY.md`
+- 任何重要决定（换模型、改切分、加依赖、解锁保留集）→ 在 `docs/DECISIONS.md` 追加一条：日期 / 决定 / 原因 / 证据
+- 阶段推进 → 更新本文件「当前阶段」

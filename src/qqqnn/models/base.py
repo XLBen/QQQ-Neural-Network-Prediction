@@ -1,0 +1,65 @@
+"""模型统一接口与注册表。
+
+每个模型都做三个任务，predict 返回同样的列：
+    p_up      下周上涨概率
+    p_crash   下周大跌概率
+    vol       下周波动率（周化，小数）
+    p_up_std  模型内部的分歧（集成模型的种子间标准差；单模型为 0）
+
+加新模型：继承 Model，实现 fit / predict，用 @register("名字") 注册，并在 configs/model.yaml 加超参数。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+MODELS: dict[str, type[Model]] = {}
+
+
+def register(name: str):
+    def deco(cls):
+        cls.name = name
+        MODELS[name] = cls
+        return cls
+
+    return deco
+
+
+class Model:
+    name = "base"
+
+    def __init__(self, params: dict[str, Any]):
+        self.params = params or {}
+
+    def fit(self, Xtr: pd.DataFrame, Ytr: pd.DataFrame, Xva: pd.DataFrame, Yva: pd.DataFrame,
+            tracker, fold: str) -> None:
+        raise NotImplementedError
+
+    def predict(self, X: pd.DataFrame) -> pd.DataFrame:
+        raise NotImplementedError
+
+
+def make_model(name: str, cfg: dict) -> Model:
+    from qqqnn.models import baselines, gbm, nn  # noqa: F401  导入即注册
+
+    return MODELS[name](cfg["models"].get(name, {}))
+
+
+class Prep:
+    """标准化 + 缺失值填补。统计量只在训练集上拟合（铁律）。"""
+
+    def fit(self, X: pd.DataFrame) -> Prep:
+        self.cols = list(X.columns)
+        self.median = X.median()
+        Xf = X.fillna(self.median)
+        self.mean = Xf.mean()
+        self.std = Xf.std().replace(0, 1).fillna(1)
+        return self
+
+    def transform(self, X: pd.DataFrame) -> np.ndarray:
+        Xf = X[self.cols].fillna(self.median)
+        Z = ((Xf - self.mean) / self.std).clip(-5, 5)
+        return Z.fillna(0).to_numpy(dtype=np.float32)

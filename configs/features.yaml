@@ -1,0 +1,29 @@
+# 启用的特征（名称需在 src/qqqnn/features/ 中用 @feature 注册）。
+# 加减特征属于「改模型」，需要跑回测对比评分卡。
+enabled:
+  # QQQ 自身
+  - qqq_ret_1w
+  - qqq_ret_4w
+  - qqq_ret_12w
+  - qqq_dist_ma50
+  - qqq_rv_4w
+  # 波动率
+  - vix_log
+  - vix_term
+  - vrp
+  # 领先板块与市场宽度
+  - smh_vs_qqq_4w
+  - rsp_vs_spy_12w
+  - iwm_vs_spy_4w
+  - xly_vs_xlp_4w
+  - kre_vs_spy_4w
+  # 信用、汇率、商品
+  - hyg_vs_ief_4w
+  - dxy_ret_4w
+  - usdjpy_ret_4w
+  - copper_gold_4w
+  # 利率与宏观
+  - us10y_chg_4w
+  - curve_2s10s
+  - claims_trend
+  - epu_z

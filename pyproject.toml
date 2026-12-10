@@ -1,0 +1,44 @@
+[project]
+name = "qqqnn"
+version = "0.1.0"
+description = "用神经网络预测 QQQ 下一周走势，并生成 5 分钟级别的概率扇面图"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "pyarrow>=15",
+    "requests>=2.31",
+    "yfinance>=0.2.50",
+    "scikit-learn>=1.4",
+    "torch>=2.3,<2.10",  # 2.10 起不再提供 macOS 13 的 wheel
+    "pyyaml>=6",
+    "python-dotenv>=1",
+    "typer>=0.12",
+    "streamlit>=1.36",
+    "plotly>=5.20",
+]
+
+[project.scripts]
+qqq = "qqqnn.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qqqnn"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "B008"]  # B008：typer 的标准写法
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

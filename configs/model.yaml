@@ -1,0 +1,26 @@
+# 各模型超参数。每周按钮只会用这里的固定参数重训；
+# 修改这里属于「改模型」，必须先跑回测、对比评分卡，并在 docs/DECISIONS.md 登记。
+
+always_up: {}
+
+logistic:
+  C: 0.1
+
+gbm:
+  n_estimators: 300
+  max_depth: 2
+  learning_rate: 0.03
+  subsample: 0.8
+  min_samples_leaf: 30
+
+mlp:
+  hidden: [32, 16]
+  dropout: 0.2
+  lr: 0.001
+  weight_decay: 0.001
+  max_epochs: 300
+  patience: 30
+  batch_size: 64
+  seeds: [0, 1, 2, 3, 4]
+  label_smoothing: 0.05
+  loss_weights: {up: 1.0, crash: 0.5, vol: 0.5}

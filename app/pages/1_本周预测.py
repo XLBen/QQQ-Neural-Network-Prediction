@@ -1,0 +1,74 @@
+"""本周预测：扇面图 + 实际走势叠加。"""
+
+import math
+
+import pandas as pd
+import streamlit as st
+import ui
+
+from qqqnn import live
+from qqqnn.data.sources import fetch_intraday, load_intraday
+
+cfg = ui.setup("本周预测")
+ui.weekly_panel(cfg)
+
+weeks = live.list_weeks(cfg)
+if not weeks:
+    st.info("还没有预测存档。")
+    st.stop()
+
+labels = {str(m.date()): m for m in reversed(weeks)}
+week = labels[st.selectbox("选择预测周", list(labels))]
+w = live.load_week(cfg, week)
+p, fan = w["prediction"], w["fan"]
+
+c = st.columns(5)
+c[0].metric("上涨概率", ui.pct(p["p_up"]), help="多任务神经网络（5 个种子集成）的输出")
+c[1].metric("预测周波动率", ui.pct(p["vol"], 2), help="下一周日收益平方和的平方根")
+c[2].metric("大跌（< -3%）概率", ui.pct(p["p_crash"]))
+c[3].metric("模型分歧", f"±{p['p_up_std']:.1%}", help="5 个随机种子之间上涨概率的标准差，越大越不确定")
+c[4].metric("扇面宽度系数 κ", f"{p['kappa']:.2f}", help="ACI 根据历史覆盖率自动校正，>1 表示放宽")
+
+col_a, col_b = st.columns([1, 5])
+if col_a.button("🔄 更新实际走势"):
+    with st.spinner("下载最新 5 分钟数据…"):
+        fetch_intraday(cfg, log=lambda s: None)
+    st.rerun()
+bars = load_intraday(cfg)
+cov = live.intraday_coverage(fan, bars) if bars is not None else {"n": 0}
+if cov["n"]:
+    col_b.caption(
+        f"已发生 {cov['n']} 根 5 分钟 K 线（截至 {cov['last_time']}）：落在 80% 带内 {cov['in80']:.0%}，"
+        f"落在 50% 带内 {cov['in50']:.0%}；最新价 {cov['last_close']:.2f}，相对同时刻中位数 {cov['last_vs_median']:+.2%}"
+    )
+else:
+    col_b.caption("这一周还没有实际 K 线。")
+
+st.plotly_chart(ui.fan_figure(fan, bars, f"{p['week']} 这一周 · 5 分钟概率扇面（训练截止 {p['cutoff']} 收盘）"),
+                use_container_width=True)
+
+st.caption("浅色带 = 80% 区间，深色带 = 50% 区间，虚线 = 中位数，细线 = 随机抽取的模拟路径，橙红线 = 实际走势。"
+           "扇面越往后越宽，表示越远越不确定；FOMC 决议时刻的波动被单独放大。")
+
+left, right = st.columns(2)
+with left:
+    st.subheader("与基准模型对比")
+    df = pd.DataFrame(p["baselines"]).T
+    df.columns = ["上涨概率", "大跌概率", "预测波动率"]
+    st.dataframe(df.style.format("{:.2%}"), use_container_width=True)
+    if w["review"]:
+        r = w["review"]
+        st.subheader("复盘")
+        st.write(f"实际周收益 **{r['actual_return']:+.2%}**，实际波动 {r['actual_vol']:.2%}，"
+                 f"{'✅ 落在' if r['in_weekly_80'] else '❌ 跑出'} 80% 区间；"
+                 f"波动率对数误差 {r['log_vol_error']:+.2f}")
+with right:
+    st.subheader("预测时的特征快照")
+    feats = pd.Series(p["features"], name="值").to_frame()
+    st.dataframe(feats.style.format("{:.4f}"), use_container_width=True, height=380)
+
+with st.expander("周收盘价分布"):
+    fq = fan["final_close_quantiles"]
+    st.write({f"{float(k):.0%} 分位": v for k, v in fq.items()})
+    lo, hi = p["weekly_band80"]
+    st.write(f"80% 区间（周收益）：{math.exp(lo) - 1:+.2%} ~ {math.exp(hi) - 1:+.2%}")

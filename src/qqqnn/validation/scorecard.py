@@ -1,0 +1,77 @@
+"""评分卡：所有模型用同一套指标比较。结果追加到 results/experiments.csv。"""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+from sklearn.metrics import roc_auc_score
+
+from qqqnn.config import path
+
+COLUMNS = [
+    "time", "run_id", "model", "period", "n_weeks",
+    "auc_up", "brier_up", "brier_base", "brier_skill",
+    "vol_mae_log", "vol_mae_naive", "auc_crash",
+    "strat_sharpe", "bh_sharpe", "strat_maxdd", "bh_maxdd", "notes",
+]
+
+
+def _maxdd(equity: pd.Series) -> float:
+    return float((equity / equity.cummax() - 1).min())
+
+
+def _sharpe(r: pd.Series) -> float:
+    return float(r.mean() / r.std() * np.sqrt(52)) if r.std() > 0 else 0.0
+
+
+def strategy_returns(p_up: pd.Series, y_ret: pd.Series, cost_bps: float) -> pd.Series:
+    """简单择时策略：预测上涨概率 > 0.5 则持有下一周，否则空仓；每次切换扣成本。"""
+    pos = (p_up > 0.5).astype(float)
+    turn = pos.diff().abs().fillna(pos.iloc[0])
+    return pos * y_ret - turn * cost_bps / 1e4
+
+
+def score(oof: pd.DataFrame, Y: pd.DataFrame, cost_bps: float) -> dict:
+    """oof：样本外预测（p_up, p_crash, vol, base_up, naive_vol），索引为周锚点。"""
+    y = Y.loc[oof.index]
+    brier = float(((oof["p_up"] - y["y_up"]) ** 2).mean())
+    brier_base = float(((oof["base_up"] - y["y_up"]) ** 2).mean())
+    strat = strategy_returns(oof["p_up"], y["y_ret"], cost_bps)
+    bh = y["y_ret"]
+    return {
+        "n_weeks": len(oof),
+        "auc_up": float(roc_auc_score(y["y_up"], oof["p_up"])) if y["y_up"].nunique() > 1 else np.nan,
+        "brier_up": brier,
+        "brier_base": brier_base,
+        "brier_skill": 1 - brier / brier_base,
+        "vol_mae_log": float((np.log(oof["vol"]) - np.log(y["y_vol"])).abs().mean()),
+        "vol_mae_naive": float((np.log(oof["naive_vol"]) - np.log(y["y_vol"])).abs().mean()),
+        "auc_crash": float(roc_auc_score(y["y_crash"], oof["p_crash"])) if y["y_crash"].nunique() > 1 else np.nan,
+        "strat_sharpe": _sharpe(strat),
+        "bh_sharpe": _sharpe(bh),
+        "strat_maxdd": _maxdd((1 + strat).cumprod()),
+        "bh_maxdd": _maxdd((1 + bh).cumprod()),
+    }
+
+
+def append_experiment(cfg: dict, run_id: str, model: str, period: str, metrics: dict, notes: str = "") -> None:
+    f = path(cfg, "results") / "experiments.csv"
+    new = not f.exists()
+    row = {"time": datetime.now().isoformat(timespec="seconds"), "run_id": run_id,
+           "model": model, "period": period, "notes": notes, **metrics}
+    with f.open("a", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=COLUMNS)
+        if new:
+            w.writeheader()
+        w.writerow({k: (round(v, 5) if isinstance(v, float) else v) for k, v in row.items() if k in COLUMNS})
+
+
+def calibration_table(p: pd.Series, y: pd.Series, bins: int = 10) -> pd.DataFrame:
+    """校准曲线数据：按预测概率分组，比较平均预测与实际频率。"""
+    q = pd.qcut(p, bins, duplicates="drop")
+    return pd.DataFrame({"pred": p, "actual": y}).groupby(q, observed=True).agg(
+        pred=("pred", "mean"), actual=("actual", "mean"), n=("actual", "size")
+    ).reset_index(drop=True)
