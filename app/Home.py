@@ -1,11 +1,15 @@
 """v2 只读工作台。通过 st.navigation 隔离旧 pages 下的启动入口。"""
 
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from qqqnn.config import ROOT
+from qqqnn.config import ROOT, load_config
+from qqqnn.data import calendar
+from qqqnn.data.sources import load_intraday
 from qqqnn.v2 import service
+from qqqnn.viz import weekly
 
 st.set_page_config(page_title="价格路径研究 · v2", layout="wide")
 state = service.status()
@@ -13,6 +17,7 @@ st.markdown(
     """<style>
 .block-container{max-width:1180px;padding-top:3rem}
 [data-testid="stMetric"]{background:#f1f7f5;border:1px solid #d5e5df;border-radius:14px;padding:16px;color:#123e3b}
+[data-testid="stMetricLabel"] p{color:#34514e}
 [data-testid="stMetricValue"]{color:#10695b}
 article{max-width:820px;margin:auto;line-height:1.95}
 article .eq{background:#edf5f2;color:#153942;padding:16px;text-align:center;font:italic 19px Georgia;border-radius:10px}
@@ -97,6 +102,62 @@ def validation_rows():
     return rows
 
 
+def current_week() -> None:
+    title("WEEKLY REPLAY", "本周走势 · 预测与实际")
+    now = pd.Timestamp.now(tz=calendar.NY).tz_localize(None)
+    cutoff, grid = weekly.window(now)
+    st.caption(f"{cutoff} 收盘 → {grid[0]:%Y-%m-%d} 至 {grid[-1]:%Y-%m-%d}　·　美东时间")
+    try:
+        p, q, source = weekly.weekly_archive(service.results(), now)
+    except FileNotFoundError:
+        st.info("缺少上周收盘时点的完整预测存档。可在左侧查看 v2 历史回放。")
+        method("路径与校准")
+        return
+    except (ValueError, KeyError, IndexError, TypeError, OSError):
+        st.warning("本周存档与交易时段或价格不匹配，已停止叠加。")
+        return
+    st.info(
+        f"旧版 {p['model']} · {source} · 生成于 {p['created_at'].replace('T', ' ')}。"
+        "仅供图形复盘，不计入 v2 成绩。"
+    )
+    try:
+        bars = load_intraday(load_config())
+        closes = pd.Series(dtype=float) if bars is None else bars["Close"]
+        frame = weekly.align(q, closes, now)
+    except (OSError, ValueError, KeyError, TypeError):
+        st.warning("本地行情不可读，仅展示原始预测。")
+        frame = weekly.align(q, pd.Series(dtype=float), now)
+    unit, refresh = st.columns([4, 1])
+    percent = (
+        unit.radio(
+            "纵轴",
+            ["价格（美元）", "相对上周收盘涨跌幅"],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+        == "相对上周收盘涨跌幅"
+    )
+    refresh.button("刷新本地行情", help="重新读取已下载的 5 分钟行情")
+    st.plotly_chart(weekly.chart(frame, p["S0"], percent), width="stretch", theme=None)
+    st.caption(
+        "橙线为实际走势，绿色虚线为预测中位数。阴影表示每个时点的预测区间。横轴仅含交易时段，每 5 分钟收盘取值。"
+    )
+    seen = frame.dropna(subset=["actual"])
+    if seen.empty:
+        st.info("本周暂无可对齐的已收盘行情。")
+        return
+    last = seen.iloc[-1]
+    a, b, c, d = st.columns(4)
+    a.metric("上周收盘", f"${p['S0']:.2f}")
+    b.metric("同期预测中位数", f"${last['0.50']:.2f}")
+    c.metric("实际价格", f"${last['actual']:.2f}")
+    d.metric("实际 − 预测中位数", f"${last['actual'] - last['0.50']:+.2f}")
+    st.caption(
+        f"同一时点对照 · {seen.index[-1]:%m/%d %H:%M} 美东 · 已有 {len(seen)} / {len(frame)} 根。"
+        "缺失或尚未收盘的行情留空，不外推。"
+    )
+
+
 def forecast():
     title("FORECAST", "价格路径工作台")
     st.caption("仅展示开发期影子预测。正式发布已锁定，历史实盘在预测存档中查看。")
@@ -148,6 +209,34 @@ def forecast():
                             showlegend=j == 0,
                             mode="lines",
                         )
+                path = (
+                    service.results() / "v2/truth" / pred["cutoff"] / (pred["model_id"] + ".json")
+                )
+                if path.is_file():
+                    try:
+                        t = service.read(path)
+                        if (
+                            t["forecast_id"] != pred["forecast_id"]
+                            or t["times"] != pred["times"]
+                            or t["target_end"] != pred["target_end"]
+                        ):
+                            raise ValueError
+                        actual = [
+                            pred["spot"] * np.exp(r) if ok else None
+                            for r, ok in zip(t["log_returns"], t["observed"], strict=True)
+                        ]
+                        if len(actual) != len(pred["times"]):
+                            raise ValueError
+                        fig.add_scatter(
+                            x=pred["times"],
+                            y=actual,
+                            mode="lines",
+                            name="实际收盘",
+                            line_color="#ce431c",
+                            connectgaps=False,
+                        )
+                    except (ValueError, KeyError, TypeError, OSError):
+                        st.warning("实际行情不可读或与预测不匹配。")
                 fig.update_xaxes(type="category", nticks=6)
                 st.plotly_chart(fig, width="stretch")
             else:
@@ -369,6 +458,7 @@ def paper():
 
 def workbench():
     pages = {
+        "本周走势": current_week,
         "预测工作台": forecast,
         "验证报告": report,
         "修复对照": audit_view,
@@ -378,6 +468,9 @@ def workbench():
     }
     with st.sidebar:
         st.header(state["symbol"] + "  /  V2")
+        if "weekly_landing" not in st.session_state:
+            st.session_state["weekly_landing"] = True
+            st.session_state["view"] = "本周走势"
         page = st.radio("研究工作台", list(pages), key="view")
         st.caption("只读模式 · 实盘发布锁定")
     pages[page]()
