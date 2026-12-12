@@ -123,7 +123,8 @@ def skill_note() -> None:
     bad = [k for k, v in result["checks"].items() if not v["passed"]]
     st.info(
         f"2019–2023 共 {result['weeks']} 周检验：比对照更准的是 {'、'.join(good) or '无'}；"
-        f"没有证据更准的是 {'、'.join(bad) or '无'}。研究用途，不是交易建议。"
+        f"没有证据更准的是 {'、'.join(bad) or '无'}。"
+        f"它在 {result['end_up']:.1%} 的周都画成周末收涨，实际收涨的周占 {result['end_up_real']:.1%}，所以涨跌方向不能当作信号。研究用途，不是交易建议。"
     )
 
 

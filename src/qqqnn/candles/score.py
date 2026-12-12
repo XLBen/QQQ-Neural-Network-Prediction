@@ -70,6 +70,8 @@ def measure(candles: dict, actual: np.ndarray, ok: np.ndarray, ref: dict) -> dic
         volume_base=float(np.abs(ref["volume"][ok] - np.log(v)).mean()),
         path_corr=None if np.isnan(corr) else float(corr),
         end_sign=bool(path[-1] > 0) == bool(real[-1] > 0),
+        end_up=bool(path[-1] > 0),
+        end_up_real=bool(real[-1] > 0),
     )
     if "band80" in candles:
         low, high = np.asarray(candles["band80"])[:, ok]
@@ -99,5 +101,7 @@ def summarize(rows: list[dict], lags: int) -> dict:
         checks=checks,
         path_corr=float(np.mean(corr)) if corr else None,
         end_direction=float(np.mean([r["end_sign"] for r in rows])),
+        end_up=float(np.mean([r["end_up"] for r in rows])),
+        end_up_real=float(np.mean([r["end_up_real"] for r in rows])),
         cover80=float(np.mean(cover)) if cover else None,
     )
