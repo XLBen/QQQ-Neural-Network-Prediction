@@ -1,0 +1,40 @@
+# 逐根 15 分钟 K 线预测（src/qqqnn/candles）。规则与理由见 docs/CANDLES.md。
+# 改动任何一项都算新实验：先在 docs/DECISIONS.md 登记，再重新打包训练。
+schema: 1
+start: "2016-01-04"
+bar_minutes: 15
+context_bars: 520          # 输入：约 20 个完整交易日
+horizon_days: 5            # 训练目标：之后 5 个交易日（短周只取前几天）
+slot_lookback_days: 20     # 「同时段平均」对照与输入特征的回看天数
+model:
+  dim: 128
+  layers: 4
+  heads: 4
+  dropout: 0.1
+  clip: 25.0               # 抽样值（按窗口波动缩放后）的上下限，防止个别肥尾样本把整条路径带飞
+  wick_eps: 0.02           # 影线取对数前加的小量
+train:
+  max_epochs: 20
+  batch: 64
+  learning_rate: 0.0006
+  weight_decay: 0.01
+  warmup: 0.05             # 学习率预热占总步数的比例
+  validation_weeks: 52     # 训练段末尾留给选轮数的周数；选完后用全部训练段重训
+  seed: 20261212
+decode:
+  samples: 512
+  seed: 20261212
+development:
+  first_test_year: 2019
+  last_test_year: 2023     # 2024-01-01 起是保留集，禁止评分
+production:
+  train_end: "2026-12-04"  # 正式模型的训练截止日（目标期必须在此日或之前结束）
+kronos:
+  model: NeoQuasar/Kronos-small
+  tokenizer: NeoQuasar/Kronos-Tokenizer-base
+  context_bars: 380        # 380 + 130 ≤ 512（模型的上下文上限）
+  samples: 64
+  temperature: 1.0
+  top_p: 0.9
+score:
+  hac_lags: 8
