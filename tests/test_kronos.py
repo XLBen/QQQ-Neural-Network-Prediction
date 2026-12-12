@@ -86,6 +86,18 @@ def test_training_windows_stop_at_the_cutoff_and_use_past_statistics():
     np.testing.assert_array_equal(kronos.Windows(raw, 60, 26, 5.0).pairs(end), pairs)
 
 
+def test_tokenizer_survives_half_precision_training():
+    """公开编码器的中间值超过半精度上限，自动半精度下仍须得到与单精度相同的结果。"""
+    tokenizer, _ = nets()
+    with torch.no_grad():
+        tokenizer.quant_embed.weight.mul_(1e7)
+    x = kronos.Windows(fake(), 60, 26, 5.0).batch(np.array([[0, 260], [1, 500]]))[0]
+    plain, codes = tokenizer.loss(x)[0], tokenizer.encode(x)
+    with torch.autocast("cpu", torch.float16):
+        half, again = tokenizer.loss(x)[0], tokenizer.encode(x)
+    assert torch.isfinite(half) and half == plain and all(torch.equal(a, b) for a, b in zip(codes, again, strict=True))
+
+
 def test_fit_exports_and_restores_weights():
     windows = kronos.Windows(fake(60), 60, 26, 5.0)
     stage = dict(learning_rate=1e-3, betas=[0.9, 0.99], weight_decay=0.1, warmup=0.1, clip_norm=2.0, batch=8, max_epochs=2)

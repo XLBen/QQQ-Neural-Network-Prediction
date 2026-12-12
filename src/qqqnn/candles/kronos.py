@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -87,6 +88,17 @@ class Block(nn.Module):
         return x + self.ffn(self.norm2(x))
 
 
+def full_precision(method):
+    """编码器内部有 20 多万的中间值，半精度会溢出，所以一律关掉自动半精度。"""
+
+    @functools.wraps(method)
+    def run(self, *args):
+        with torch.autocast(self.embed.weight.device.type, enabled=False):
+            return method(self, *args)
+
+    return run
+
+
 class Tokenizer(nn.Module):
     """把一根 K 线压成 s1、s2 两级编码，再还原。"""
 
@@ -118,12 +130,14 @@ class Tokenizer(nn.Module):
         return self.head(x)
 
     @torch.no_grad()
+    @full_precision
     def encode(self, x):
         bits, weight = (self.latent(x) > 0).long(), 2 ** torch.arange(self.bits, device=x.device)
         s1 = self.c["s1_bits"]
         return (bits[..., :s1] * weight[:s1]).sum(-1), (bits[..., s1:] * weight[: self.bits - s1]).sum(-1)
 
     @torch.no_grad()
+    @full_precision
     def decode(self, s1, s2):
         bits = [
             (ids[..., None] & 2 ** torch.arange(n, device=ids.device)) != 0
@@ -131,6 +145,7 @@ class Tokenizer(nn.Module):
         ]
         return self.expand((torch.cat(bits, -1).float() * 2 - 1) / math.sqrt(self.bits), self.post_quant_embed)
 
+    @full_precision
     def loss(self, x):
         """官方训练目标：两级还原误差 + 二值量化的承诺项与熵项。返回 (训练损失, 完整编码的还原误差)。"""
         c, z = self.c, self.latent(x).float()
@@ -428,10 +443,10 @@ def load_state(net: nn.Module, arrays: dict) -> nn.Module:
 
 
 def export(tokenizer: Tokenizer, net: Kronos) -> dict[str, np.ndarray]:
-    """半精度保存，文件减半。"""
+    """主模型用半精度保存，文件减半；编码器小而敏感，保留单精度。"""
     out = {}
-    for name, part in (("tokenizer", tokenizer), ("predictor", net)):
-        out |= {f"{name}/{k}": v.detach().cpu().numpy().astype(np.float16) for k, v in part.state_dict().items()}
+    for name, part, kind in (("tokenizer", tokenizer, np.float32), ("predictor", net, np.float16)):
+        out |= {f"{name}/{k}": v.detach().cpu().numpy().astype(kind) for k, v in part.state_dict().items()}
     return out
 
 
