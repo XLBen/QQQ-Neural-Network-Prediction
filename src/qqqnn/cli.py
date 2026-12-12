@@ -87,21 +87,26 @@ def candle_prepare(
 
 @app.command("candle-import")
 def candle_import(source: Path):
-    """核对并导入 Kaggle 输出：CandleNet 的 zip，或 Kronos 的单周 json。"""
-    from qqqnn.candles import job
+    """核对并导入 Kaggle 输出：candles-output.zip、kronos-output.zip，或 Kronos 的单周 json。"""
+    from qqqnn.candles import job, tune
     from qqqnn.candles import service as candles
 
-    typer.echo(str(execute(candles.import_kronos if source.suffix == ".json" else job.restore, source)))
+    if source.suffix == ".json":
+        run = candles.import_kronos
+    else:
+        run = tune.restore if source.stem.startswith("kronos") else job.restore
+    typer.echo(str(execute(run, source)))
 
 
 @app.command("candle-predict")
 def candle_predict(cutoff: str, model: str = "candlenet"):
-    """用已导入的权重生成下周每根 15 分钟 K 线。model 可选 candlenet、copy。"""
+    """用已导入的权重生成下周每根 15 分钟 K 线。model 可选 candlenet、kronos_tuned、copy。"""
     from qqqnn.candles import service as candles
+    from qqqnn.candles import tune
 
-    run = dict(candlenet=candles.predict, copy=candles.copy_week)
+    run = dict(candlenet=candles.predict, kronos_tuned=tune.predict, copy=candles.copy_week)
     if model not in run:
-        raise typer.BadParameter("可选 candlenet 或 copy")
+        raise typer.BadParameter("可选 candlenet、kronos_tuned 或 copy")
     typer.echo(str(execute(run[model], cutoff)))
 
 
@@ -121,6 +126,31 @@ def candle_report(job: str):
     result = execute(candles.development, job)
     text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
     (ROOT / "reports" / "candles-metrics.json").write_text(text, encoding="utf8")
+    typer.echo(text)
+
+
+@app.command("kronos-prepare")
+def kronos_prepare(
+    source: str,
+    cutoff: str,
+    shapes: Path = typer.Option(..., help="公开权重的结构参数 json：tokenizer 与 predictor 两节"),
+    approve: bool = typer.Option(False, help="测速通过后直接训练；默认只测速"),
+    limit_hours: float = 6.0,
+):
+    """打包 Kronos 微调 Notebook。source 为已上传行情包的完整任务校验码。不上传。"""
+    from qqqnn.candles import tune
+
+    text = json.loads(shapes.read_text(encoding="utf8"))
+    typer.echo(str(execute(tune.prepare, source, cutoff, text, approve, limit_hours)))
+
+
+@app.command("kronos-report")
+def kronos_report(job: str):
+    """微调版与原版在 2019–2023 的成对比较，写入 reports/kronos-metrics.json。"""
+    from qqqnn.candles import tune
+
+    text = json.dumps(execute(tune.development, job), ensure_ascii=False, indent=2, allow_nan=False)
+    (ROOT / "reports" / "kronos-metrics.json").write_text(text, encoding="utf8")
     typer.echo(text)
 
 

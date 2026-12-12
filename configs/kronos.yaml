@@ -1,0 +1,36 @@
+# Kronos-small 微调（src/qqqnn/candles/kronos.py、tune.py）。规则与理由见 docs/CANDLES.md。
+# 公开权重与代码版本沿用 configs/candles.yaml 的 kronos 一节。改动任何一项都算新实验：先登记，再重新训练。
+schema: 1
+past_bars: 380             # 输入根数；380 + 130 ≤ 512（模型上下文上限）
+steps: 130                 # 训练目标：之后 130 根
+validation_weeks: 52       # 训练段末尾留给选轮数的周数；选完后从公开权重用全部训练段重新微调
+seed: 20261212
+tokenizer:                 # 第一阶段：K 线编码器（学习率、权重衰减、预热、裁剪取官方微调脚本）
+  learning_rate: 0.0002
+  betas: [0.9, 0.999]
+  weight_decay: 0.1
+  warmup: 0.03
+  clip_norm: 2.0
+  batch: 32
+  max_epochs: 8
+predictor:                 # 第二阶段：冻结编码器，微调主模型（同上，取官方脚本）
+  learning_rate: 0.00004
+  betas: [0.9, 0.95]
+  weight_decay: 0.1
+  warmup: 0.03
+  clip_norm: 3.0
+  batch: 32
+  max_epochs: 8
+decode:                    # 原版与微调版相同，选线规则沿用 decode.py
+  samples: 256
+  seed: 20261212
+  temperature: 1.0
+  top_p: 0.9
+  clip: 5.0
+  max_context: 512
+development:
+  train_end: "2018-12-28"  # 只学到这一天，预测 2019–2023；2024 年起的保留集不评分
+  first_test: "2019-01-01"
+  last_test: "2023-12-31"
+production:
+  train_end: "2026-12-04"

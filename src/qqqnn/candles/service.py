@@ -19,7 +19,7 @@ from . import model as net
 from .data import panel, settings
 from .score import measure, references, summarize, target
 
-NAMES = dict(candlenet="CandleNet", kronos="Kronos", copy="复制上周（对照）")
+NAMES = dict(candlenet="CandleNet", kronos="Kronos", kronos_tuned="Kronos 微调", copy="复制上周（对照）")
 
 
 def read(path: Path) -> dict:
