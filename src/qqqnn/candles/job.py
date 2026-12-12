@@ -170,14 +170,23 @@ def notebook(title: str, cells: list[str]) -> dict:
     )
 
 
+def pack(arrays: dict) -> bytes:
+    """无损压成 npz。用 LZMA 是为了让文件小于浏览器单次上传的 10 MB 上限；时间戳固定，同一输入得到同一校验码。"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for name, value in arrays.items():
+            item = io.BytesIO()
+            np.save(item, np.asarray(value), allow_pickle=False)
+            z.writestr(zipfile.ZipInfo(f"{name}.npy"), item.getvalue(), zipfile.ZIP_LZMA)
+    return buffer.getvalue()
+
+
 def prepare(cutoff: str, approve: bool = False) -> Path:
     """在本机生成数据包与 Notebook。同一份输入得到同一个目录。"""
     cfg = settings()
     raw = panel(cutoff, cfg)
     raw["values"] = raw["values"].astype(np.float64)
-    buffer = io.BytesIO()
-    np.savez_compressed(buffer, **raw)
-    data = buffer.getvalue()
+    data = pack(raw)
     here = Path(__file__).parent
     weeks = [a for a in anchors(cfg["production"]["train_end"], "2030-12-31") if a["cutoff"] <= cutoff]
     weeks = [a for a in weeks if a["cutoff"] >= cfg["production"]["train_end"]]

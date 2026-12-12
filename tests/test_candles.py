@@ -287,3 +287,12 @@ def test_neutral_gap_removes_only_the_artificial_jump(market):
     np.testing.assert_array_equal(raw["values"][a, :, at:], plain[a, :, at:])
     np.testing.assert_array_equal(np.delete(raw["values"], a, 0), np.delete(plain, a, 0))
     np.testing.assert_allclose(np.diff(np.log(raw["values"][a, 3, :at])), np.diff(np.log(plain[a, 3, :at])), atol=1e-12)
+
+
+def test_pack_is_lossless_and_repeatable():
+    raw = dict(values=np.array([[1.5, np.nan], [2.25, -3.0]]), symbols=np.array(["A", "BC"]))
+    data = job.pack(raw)
+    assert data == job.pack(raw)
+    with np.load(io.BytesIO(data), allow_pickle=False) as z:
+        np.testing.assert_array_equal(z["values"], raw["values"])
+        assert list(z["symbols"]) == ["A", "BC"]
