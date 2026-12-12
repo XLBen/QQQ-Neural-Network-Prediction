@@ -2,6 +2,8 @@
 
 v2.3 已完成 2021–2023 开发期对照。方向与神经网络增益均未通过筛查，继续关闭发布。 [修复方案与结果](docs/V23-repair.md) · `qqq audit-23`
 
+> 「本周走势」的逐根 15 分钟 K 线预测见 [docs/CANDLES.md](docs/CANDLES.md)。`candles/model.py`、`candles/decode.py` 与 `configs/candles.yaml` 改动即新实验：已训练的权重会拒绝加载，须先登记再重训。
+
 > 当前入口为 v2。历史 P4.x 操作说明仅供旧实验追溯。v2.2 的实验记录、测试和训练边界见 docs/V22-repair.md。保留集与发布继续锁定。
 
 本文件约束对本项目的**所有修改**，对人和 Claude 同样适用。修改前先读完；与本文件冲突的需求，先在 `docs/DECISIONS.md` 登记理由再动手。
@@ -48,7 +50,10 @@ src/qqqnn/
   tracking.py       训练进度 → results/runs/<id>/progress.jsonl、status.json
   live.py           每天的预测存档与复盘 → results/live/<预测日>/；每周重训的模型包在 results/models/（不入库）
   pipeline.py       唯一的流程编排处：run_backtest / run_weekly / run_weekly_experiment / 前端用的汇总函数
+  candles/          逐根 15 分钟 K 线：data.py（合成与拆分）  model.py（CandleNet）  decode.py（选线）  score.py（评分）
+                    job.py（Kaggle 打包与导入）  service.py（预测、存档、复盘）。独立于 v2，参数固定在 configs/candles.yaml
   viz/video.py      训练回放视频（matplotlib 画帧 → ffmpeg 编码 MP4，横屏/竖屏）
+  viz/candles.py    预测 K 线与实际 K 线的叠加图
   cli.py            命令行入口
 app/                Streamlit 前端：Home.py 是入口与分组导航（看预测 / 研究 / 运行），pages/ 下每页一个文件，
                     ui.py 为公共样式、结论卡片、图表与按钮
@@ -109,6 +114,11 @@ uv run qqq model-card            # 训练一次主模型，写出「网络里都
 uv run qqq daily                 # 每天流程（等同前端按钮）：复盘 → 本周未训练则重训 → 预测到本周最后一个交易日；--now 可模拟时间
 uv run qqq weekly                # 强制重训一次再预测（等同 daily --retrain）
 uv run qqq backfill --week 2026-12-07  # 事后补算某周没跑的日子 → results/backfill/（图上虚线，不算实盘成绩）
+uv run qqq candle-fetch           # 更新主资产与 11 个 ETF 的 5 分钟线（ETF 只作 K 线模型的训练样本）
+uv run qqq candle-prepare 2026-12-11 --approve   # 生成 Kaggle 数据包与两个 Notebook（不上传）
+uv run qqq candle-import <文件>    # 导入 candles-output.zip 或 kronos-*.json，核对校验码
+uv run qqq candle-predict 2026-12-11   # 每周末：给出下周每根 15 分钟 K 线，须在周一美东 9:30 前
+uv run qqq candle-review          # 周末先复盘已走完的实盘周
 uv run qqq app                   # 启动前端 http://localhost:8501
 ```
 
