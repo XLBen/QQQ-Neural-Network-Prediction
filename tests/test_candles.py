@@ -256,3 +256,21 @@ def test_kaggle_round_trip(market, monkeypatch, tmp_path):
             b.writestr(n, a.read(n)[:-1] + b"x" if n.endswith(".npz") else a.read(n))
     with pytest.raises(ValueError, match="权重校验码"):
         job.restore(tampered)
+
+
+def test_chart_aligns_every_bar_and_keeps_gaps():
+    from qqqnn.viz import candles as viz
+
+    times = [str(t) for d in calendar.rule_trading_days("2023-07-03", "2023-07-05") for t in calendar.session_slots(d)[::3]]
+    n = len(times)
+    candles = dict(Open=[100.0] * n, High=[102.0] * n, Low=[99.0] * n, Close=[101.0] * n, Volume=[1e6] * n)
+    actual = pd.DataFrame(np.nan, index=pd.DatetimeIndex(times), columns=list(data.FIELDS))
+    actual.iloc[0] = [100, 101, 98, 99, 2e6]
+    frame = viz.table(dict(candles=candles, times=times), actual, 15)
+    assert len(frame) == 40 and frame["实际收"].notna().sum() == 1
+    for split in (False, True):
+        fig = viz.chart(frame, dict(candles=candles, times=times, spot=100.0), split=split)
+        drawn = {t.name: len(t.x) for t in fig.data if t.type == "bar" and t.name}
+        assert drawn == {"预测 · 涨": 40, "预测 · 跌": 0, "实际 · 涨": 0, "实际 · 跌": 1}
+    one = viz.chart(frame, dict(candles=candles, times=times, spot=100.0), day="2023-07-05")
+    assert max(len(t.x) for t in one.data if t.type == "bar") == 26

@@ -63,6 +63,68 @@ def compare_2023():
     typer.echo(json.dumps(execute(compare), ensure_ascii=False, indent=2, allow_nan=False))
 
 
+@app.command("candle-fetch")
+def candle_fetch():
+    """更新逐根 K 线所需的 5 分钟行情：主资产增量，其余 11 个 ETF 整段重下。"""
+    from qqqnn.data import sources
+
+    cfg = load_config()
+    sources.fetch_alpaca_intraday(cfg)
+    sources.fetch_intraday(cfg)
+    execute(sources.fetch_alpaca_universe, cfg)
+
+
+@app.command("candle-prepare")
+def candle_prepare(
+    cutoff: str,
+    approve: bool = typer.Option(False, help="Notebook 打开后直接训练；默认只预检"),
+    kronos: str = typer.Option("", help="Kronos 仓库的提交号；给出时一并生成对照 Notebook"),
+):
+    """在本机打包 Kaggle 私有数据与 Notebook，不上传。"""
+    from qqqnn.candles.job import prepare
+
+    typer.echo(str(execute(prepare, cutoff, approve, kronos)))
+
+
+@app.command("candle-import")
+def candle_import(source: Path):
+    """核对并导入 Kaggle 输出：CandleNet 的 zip，或 Kronos 的单周 json。"""
+    from qqqnn.candles import job
+    from qqqnn.candles import service as candles
+
+    typer.echo(str(execute(candles.import_kronos if source.suffix == ".json" else job.restore, source)))
+
+
+@app.command("candle-predict")
+def candle_predict(cutoff: str, model: str = "candlenet"):
+    """用已导入的权重生成下周每根 15 分钟 K 线。model 可选 candlenet、copy。"""
+    from qqqnn.candles import service as candles
+
+    run = dict(candlenet=candles.predict, copy=candles.copy_week)
+    if model not in run:
+        raise typer.BadParameter("可选 candlenet 或 copy")
+    typer.echo(str(execute(run[model], cutoff)))
+
+
+@app.command("candle-review")
+def candle_review():
+    """给已走完的实盘周写复盘，不覆盖。"""
+    from qqqnn.candles import service as candles
+
+    typer.echo(f"已复盘：{execute(candles.review) or '无新的完整实盘周'}")
+
+
+@app.command("candle-report")
+def candle_report(job: str):
+    """给导入的 2019–2023 开发期结果评分，写入 reports/candles-metrics.json。"""
+    from qqqnn.candles import service as candles
+
+    result = execute(candles.development, job)
+    text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    (ROOT / "reports" / "candles-metrics.json").write_text(text, encoding="utf8")
+    typer.echo(text)
+
+
 @app.command("kaggle-import")
 def kaggle_import(source: Path):
     """核对版本并导入已下载的 JSON 模型包。"""

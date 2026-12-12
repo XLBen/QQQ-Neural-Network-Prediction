@@ -21,7 +21,12 @@ def grid(start: str, end: pd.Timestamp, step: int) -> dict[str, np.ndarray]:
     days = calendar.rule_trading_days()
     days = days[(days >= pd.Timestamp(start)) & (days <= end)]
     early = calendar.early_closes()
-    slots = [calendar.session_slots(d)[::step] for d in days]
+    # 与 calendar.session_slots 相同的网格，但只读一次休市表（逐日调用要十几秒）。
+    regular, short = (
+        pd.to_timedelta(np.arange(calendar.OPEN_MIN, close, calendar.BAR_MIN * step), unit="min")
+        for close in (calendar.CLOSE_MIN, calendar.EARLY_CLOSE_MIN)
+    )
+    slots = [d + (short if d in early else regular) for d in days]
     previous = np.r_[1, np.diff(days.to_numpy()).astype("timedelta64[D]").astype(int)]
     return dict(
         time=pd.DatetimeIndex([t for s in slots for t in s]).to_numpy("datetime64[s]").astype("int64"),

@@ -5,10 +5,12 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from qqqnn.candles import service as candle_service
 from qqqnn.config import ROOT, load_config
 from qqqnn.data import calendar
 from qqqnn.data.sources import load_intraday
 from qqqnn.v2 import service
+from qqqnn.viz import candles as candle_chart
 from qqqnn.viz import weekly
 
 st.set_page_config(page_title="价格路径研究 · v2", layout="wide")
@@ -102,8 +104,79 @@ def validation_rows():
     return rows
 
 
-def current_week() -> None:
-    title("WEEKLY REPLAY", "本周走势 · 预测与实际")
+def week_label(cutoff: str) -> str:
+    w = candle_service.week(cutoff)
+    first = pd.Timestamp(cutoff) + pd.Timedelta(days=1)
+    start = calendar.rule_trading_days()
+    start = start[start >= first][0]
+    return f"{start:%m/%d} – {pd.Timestamp(w['target_end']):%m/%d}"
+
+
+def skill_note() -> None:
+    """开发期成绩决定怎么提醒读者，没有成绩时一律按未验证处理。"""
+    path = ROOT / "reports" / "candles-metrics.json"
+    if not path.is_file():
+        st.caption("模型尚无开发期成绩。图中 K 线仅供研究，涨跌顺序不能当作信号。")
+        return
+    result = service.read(path)["candlenet"]
+    good = [k for k, v in result["checks"].items() if v["passed"]]
+    bad = [k for k, v in result["checks"].items() if not v["passed"]]
+    st.info(
+        f"2019–2023 共 {result['weeks']} 周检验：比对照更准的是 {'、'.join(good) or '无'}；"
+        f"没有证据更准的是 {'、'.join(bad) or '无'}。研究用途，不是交易建议。"
+    )
+
+
+def candle_week() -> None:
+    title("WEEKLY CANDLES", "本周走势 · 逐根预测与实际")
+    available = candle_service.weeks()
+    if not available:
+        st.info("还没有逐根 K 线预测。先运行 qqq candle-predict，再回到此页。")
+        legacy_range()
+        return
+    a, b, c = st.columns([2.2, 1.6, 1.4])
+    cutoff = a.radio("目标周", available[:4], format_func=week_label, horizontal=True)
+    records = candle_service.forecasts(cutoff)
+    name = b.radio("模型", list(records), format_func=candle_service.NAMES.get, horizontal=True)
+    layout = c.radio("排列", ["叠加", "上下对照"], horizontal=True)
+    record = records[name]
+    source = "盘前存档" if record["kind"] == "live" else "事后补算，只作展示，不计成绩"
+    st.caption(
+        f"{record['cutoff']} 收盘后预测 · {source} · 生成于美东 {record['created_at'].replace('T', ' ')} · "
+        f"起点 ${record['spot']:.2f} · 共 {len(record['times'])} 根 15 分钟 K 线"
+    )
+    skill_note()
+    try:
+        result = candle_service.compare(record)
+        actual, metrics = result["actual"], result["metrics"]
+    except (ValueError, OSError, KeyError) as exc:
+        st.warning(f"实际行情暂时无法对齐：{exc}")
+        actual, metrics = pd.DataFrame(np.nan, index=pd.DatetimeIndex(record["times"]), columns=["Open", "High", "Low", "Close", "Volume"]), None
+    frame = candle_chart.table(record, actual, 15)
+    d, e = st.columns([3, 1])
+    dates = list(dict.fromkeys(t[:10] for t in record["times"]))
+    day = d.segmented_control("范围", ["五天", *dates], default="五天", format_func=lambda v: v if v == "五天" else v[5:])
+    band = e.checkbox("显示走势范围", value=False, disabled="band80" not in record["candles"])
+    fig = candle_chart.chart(frame, record, split=layout == "上下对照", band=band, day=None if day in (None, "五天") else day, dark=st.get_option("theme.base") == "dark")
+    st.plotly_chart(fig, width="stretch", theme=None, config=dict(displaylogo=False))
+    st.caption("蓝色为预测（空心涨、实心跌），绿涨红跌为实际。虚线是上周收盘价。鼠标停在 K 线上可看开高低收。")
+    if metrics is None:
+        st.info("这一周还没有已收盘的 K 线，开盘后刷新即可看到实际走势。")
+    else:
+        m = metrics
+        boxes = st.columns(4)
+        boxes[0].metric("涨跌颜色命中", f"{m['color']:.1%}", f"永远猜涨 {m['color_up']:.1%}", delta_color="off", delta_arrow="off")
+        boxes[1].metric("收盘平均误差", f"{m['close']:.2%}", f"画平线 {m['close_flat']:.2%}", delta_color="off", delta_arrow="off")
+        boxes[2].metric("振幅平均偏差", f"{np.expm1(m['range']):.0%}", f"近 20 日均值 {np.expm1(m['range_base']):.0%}", delta_color="off", delta_arrow="off")
+        boxes[3].metric("成交量平均偏差", f"{np.expm1(m['volume']):.0%}", f"近 20 日均值 {np.expm1(m['volume_base']):.0%}", delta_color="off", delta_arrow="off")
+        st.caption(f"已对照 {m['bars']} / {len(frame)} 根。每格下方是最简单的对照方法在同一批 K 线上的结果。")
+    with st.expander("逐根数据"):
+        st.dataframe(frame.round(2), width="stretch")
+    with st.expander("旧版区间图"):
+        legacy_range()
+
+
+def legacy_range() -> None:
     now = pd.Timestamp.now(tz=calendar.NY).tz_localize(None)
     cutoff, grid = weekly.window(now)
     st.caption(f"{cutoff} 收盘 → {grid[0]:%Y-%m-%d} 至 {grid[-1]:%Y-%m-%d}　·　美东时间")
@@ -458,7 +531,7 @@ def paper():
 
 def workbench():
     pages = {
-        "本周走势": current_week,
+        "本周走势": candle_week,
         "预测工作台": forecast,
         "验证报告": report,
         "修复对照": audit_view,
