@@ -212,8 +212,9 @@ class CandleNet(nn.Module):
         done = h.new_zeros(len(h), 0)
         for i in range(PARTS):
             y = self.law(i, h, done).sample()
-            bound = (self.clip, math.log(self.clip + self.eps))[i >= 2]
-            done = torch.cat([done, y.clamp(-bound, bound)[:, None]], 1)
+            high = self.clip if i < 2 else math.log(self.clip + self.eps)
+            low = math.log(self.eps) if i in (2, 3) else -high  # 影线最短为 0
+            done = torch.cat([done, y.clamp(low, high)[:, None]], 1)
         return done
 
 

@@ -30,8 +30,11 @@ development:
 production:
   train_end: "2026-12-04"  # 正式模型的训练截止日（目标期必须在此日或之前结束）
 kronos:
-  model: NeoQuasar/Kronos-small
+  commit: 67b630e67f6a18c9e9be918d9b4337c960db1e9a      # 代码仓库 shiyu-coder/Kronos，MIT
+  model: NeoQuasar/Kronos-small                          # 权重 MIT
+  model_revision: 901c26c1332695a2a8f243eb2f37243a37bea320
   tokenizer: NeoQuasar/Kronos-Tokenizer-base
+  tokenizer_revision: 0e0117387f39004a9016484a186a908917e22426
   context_bars: 380        # 380 + 130 ≤ 512（模型的上下文上限）
   samples: 64
   temperature: 1.0

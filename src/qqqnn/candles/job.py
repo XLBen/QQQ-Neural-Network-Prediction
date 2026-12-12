@@ -122,18 +122,15 @@ import subprocess
 repo=Path("/kaggle/working/Kronos")
 if not repo.exists():
     subprocess.run(["git","clone","-q","https://github.com/shiyu-coder/Kronos",str(repo)],check=True)
-subprocess.run(["git","-C",str(repo),"checkout","-q",KRONOS_COMMIT],check=True)
+k=cfg["kronos"]
+subprocess.run(["git","-C",str(repo),"checkout","-q",k["commit"]],check=True)
 subprocess.run([sys.executable,"-m","pip","install","-q","einops","huggingface_hub","safetensors"],check=True)
 # 自己的 model.py 与仓库里的 model 包重名，先卸下再加载。
 sys.path.remove(str(code)); sys.modules.pop("model",None); sys.path.insert(0,str(repo))
 import pandas as pd
 from model import Kronos, KronosTokenizer, KronosPredictor
-from huggingface_hub import HfApi
-k=cfg["kronos"]
-revisions={n:HfApi().model_info(n).sha for n in (k["model"],k["tokenizer"])}
-print("权重版本",revisions)
-tokenizer=KronosTokenizer.from_pretrained(k["tokenizer"],revision=revisions[k["tokenizer"]])
-kronos=Kronos.from_pretrained(k["model"],revision=revisions[k["model"]])
+tokenizer=KronosTokenizer.from_pretrained(k["tokenizer"],revision=k["tokenizer_revision"])
+kronos=Kronos.from_pretrained(k["model"],revision=k["model_revision"])
 predictor=KronosPredictor(kronos,tokenizer,device="cuda:0" if device=="cuda" else "cpu",max_context=512)
 panel=net.Panel(raw,cfg,"cpu")
 stamps=pd.Series(pd.to_datetime(raw["time"],unit="s"))
@@ -157,7 +154,7 @@ for a in JOB["kronos_anchors"]:
             y_timestamp_list=[stamps[part].reset_index(drop=True)]*size,pred_len=steps,T=k["temperature"],top_p=k["top_p"],sample_count=1,verbose=False)
     bars=np.stack([m[["open","high","low","close","volume"]].to_numpy(float).T for m in made])
     bars[:,1]=bars[:,:4].max(1); bars[:,2]=bars[:,:4].min(1); bars[:,4]=bars[:,4].clip(1)
-    result=dict(a,model="kronos",job_sha256=JOB["job_sha256"],commit=KRONOS_COMMIT,revisions=revisions,candles=decode.choose(bars),
+    result=dict(a,model="kronos",job_sha256=JOB["job_sha256"],commit=k["commit"],revisions=[k["model_revision"],k["tokenizer_revision"]],candles=decode.choose(bars),
                 spread=float(np.std(np.log(bars[:,3,-1]))))
     (OUT/("kronos-"+a["cutoff"]+".json")).write_text(json.dumps(result),encoding="utf8")
     print("已生成",a["cutoff"],steps,"根，末端离散度",result["spread"])
@@ -173,7 +170,7 @@ def notebook(title: str, cells: list[str]) -> dict:
     )
 
 
-def prepare(cutoff: str, approve: bool = False, kronos_commit: str = "") -> Path:
+def prepare(cutoff: str, approve: bool = False) -> Path:
     """在本机生成数据包与 Notebook。同一份输入得到同一个目录。"""
     cfg = settings()
     raw = panel(cutoff, cfg)
@@ -203,13 +200,12 @@ def prepare(cutoff: str, approve: bool = False, kronos_commit: str = "") -> Path
         candlenet=notebook(
             f"# 逐根 15 分钟 K 线 · CandleNet · {cutoff}\n仅限私有使用。默认只预检。",
             [f"APPROVE_TRAINING = {bool(approve)}", source, HEAD, TRAIN],
-        )
+        ),
+        kronos=notebook(
+            f"# 逐根 15 分钟 K 线 · Kronos 对照 · {cutoff}\n仅限私有使用，需要联网下载公开代码与权重。不训练。",
+            [source, HEAD, KRONOS],
+        ),
     )
-    if kronos_commit:
-        books["kronos"] = notebook(
-            f"# 逐根 15 分钟 K 线 · Kronos 对照 · {cutoff}\n仅限私有使用，需要联网下载公开权重。",
-            [f"KRONOS_COMMIT = {kronos_commit!r}", source, HEAD, KRONOS],
-        )
     for name, book in books.items():
         (root / f"{name}.ipynb").write_text(json.dumps(book, ensure_ascii=False), encoding="utf8")
     return root

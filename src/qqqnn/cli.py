@@ -78,12 +78,11 @@ def candle_fetch():
 def candle_prepare(
     cutoff: str,
     approve: bool = typer.Option(False, help="Notebook 打开后直接训练；默认只预检"),
-    kronos: str = typer.Option("", help="Kronos 仓库的提交号；给出时一并生成对照 Notebook"),
 ):
     """在本机打包 Kaggle 私有数据与 Notebook，不上传。"""
     from qqqnn.candles.job import prepare
 
-    typer.echo(str(execute(prepare, cutoff, approve, kronos)))
+    typer.echo(str(execute(prepare, cutoff, approve)))
 
 
 @app.command("candle-import")

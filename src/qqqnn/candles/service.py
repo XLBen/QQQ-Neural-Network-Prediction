@@ -83,7 +83,9 @@ def predict(cutoff: str) -> Path:
     source = latest_model(cutoff)
     meta, data = read(source), source.with_suffix(".npz").read_bytes()
     cfg = meta["config"]
-    if meta["code_hash"] != job.code_hash() or cfg != settings():
+    now = settings()
+    shared = ("start", "bar_minutes", "context_bars", "horizon_days", "slot_lookback_days", "model", "decode")
+    if meta["code_hash"] != job.code_hash() or any(cfg[k] != now[k] for k in shared):
         raise ValueError("模型包与当前代码或配置不符")
     if hashlib.sha256(data).hexdigest() != meta["weights_sha256"]:
         raise ValueError("权重校验码不符")
