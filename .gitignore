@@ -20,3 +20,7 @@ results/*.log
 results/dir_search_oof/
 /results/v2/
 /results/rollback/
+# 逐根 K 线：行情包、Notebook、权重与开发期逐周输出只留本机；live/backfill/reviews 入库
+/results/candles/kaggle/
+/results/candles/models/
+/results/candles/dev/

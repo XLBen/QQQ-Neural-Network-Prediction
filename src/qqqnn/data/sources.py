@@ -92,6 +92,57 @@ def _intraday_name(cfg: dict) -> str:
     return f"{cfg['target']['symbol']}_{cfg['data']['intraday']['interval']}"
 
 
+def _alpaca_bars(cfg: dict, sym: str, start: pd.Timestamp, end: pd.Timestamp, adjustment: str,
+                 log: Callable[[str], None]) -> list[dict]:
+    """分页下载一个标的的 5 分钟 K 线，返回原始记录。"""
+    a = cfg["data"]["alpaca"]
+    url = f"{a['base_url']}/v2/stocks/{sym}/bars"
+    params = {"timeframe": "5Min", "start": start.tz_convert("UTC").isoformat(), "end": end.isoformat(),
+              "limit": 10000, "feed": a["feed"], "adjustment": adjustment, "sort": "asc"}
+    headers = {"APCA-API-KEY-ID": secret("ALPACA_API_KEY"), "APCA-API-SECRET-KEY": secret("ALPACA_SECRET_KEY")}
+    rows, pages = [], 0
+    while True:
+        for attempt in range(4):
+            r = requests.get(url, params=params, headers=headers, timeout=60)
+            if r.status_code == 429:  # 限流：稍等重试
+                time.sleep(5 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            break
+        else:
+            raise RuntimeError("Alpaca 持续限流，稍后重试")
+        body = r.json()
+        rows += body.get("bars") or []
+        pages += 1
+        if pages % 10 == 0:
+            log(f"Alpaca 5 分钟 {sym}：已下载 {pages} 页，{len(rows)} 根")
+        if not body.get("next_page_token"):
+            return rows
+        params["page_token"] = body["next_page_token"]
+
+
+def _alpaca_frame(rows: list[dict]) -> pd.DataFrame:
+    df = pd.DataFrame(rows).rename(columns={"t": "time", "o": "Open", "h": "High", "l": "Low",
+                                            "c": "Close", "v": "Volume"})
+    return _regular_session_ny(df.set_index(pd.to_datetime(df["time"], utc=True)))
+
+
+def fetch_alpaca_universe(cfg: dict, log: Callable[[str], None] = print) -> None:
+    """多资产（multi_asset.assets）的 5 分钟历史，按拆股调整，供逐根 K 线模型训练用。
+
+    拆股会改写全部历史价格，所以每次整段重下，不做增量合并。不在 FETCHERS 里，需单独调用。
+    """
+    if not (secret("ALPACA_API_KEY") and secret("ALPACA_SECRET_KEY")):
+        raise RuntimeError("未配置 Alpaca 密钥")
+    a = cfg["data"]["alpaca"]
+    start = pd.Timestamp(a["start"], tz=NY)
+    end = pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=a["delay_minutes"])
+    for sym in cfg["multi_asset"]["assets"]:
+        df = _alpaca_frame(_alpaca_bars(cfg, sym, start, end, "split", log))
+        store.save(cfg, "intraday_split", f"{sym}_5m", df)
+        log(f"Alpaca 5 分钟 {sym}（拆股调整）：{len(df)} 根，截至 {df.index[-1]}")
+
+
 def fetch_alpaca_intraday(cfg: dict, log: Callable[[str], None] = print) -> None:
     """Alpaca 的 5 分钟历史（SIP 全市场成交，未复权），从本地缓存的最后时刻增量下载。
 
@@ -112,33 +163,11 @@ def fetch_alpaca_intraday(cfg: dict, log: Callable[[str], None] = print) -> None
     if start >= end:  # Yahoo 已补到比 Alpaca 允许的更晚：这次没有可请求的区间（否则 Alpaca 返回 403）
         log("Alpaca 5 分钟：没有新数据（本地已比延迟上限更新）")
         return
-    url = f"{a['base_url']}/v2/stocks/{sym}/bars"
-    params = {"timeframe": "5Min", "start": start.tz_convert("UTC").isoformat(), "end": end.isoformat(),
-              "limit": 10000, "feed": a["feed"], "adjustment": "raw", "sort": "asc"}
-    headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": sec}
-    rows, pages = [], 0
-    while True:
-        for attempt in range(4):
-            r = requests.get(url, params=params, headers=headers, timeout=60)
-            if r.status_code == 429:  # 限流：稍等重试
-                time.sleep(5 * (attempt + 1))
-                continue
-            r.raise_for_status()
-            break
-        body = r.json()
-        rows += body.get("bars") or []
-        pages += 1
-        if pages % 10 == 0:
-            log(f"Alpaca 5 分钟：已下载 {pages} 页，{len(rows)} 根")
-        if not body.get("next_page_token"):
-            break
-        params["page_token"] = body["next_page_token"]
+    rows = _alpaca_bars(cfg, sym, start, end, "raw", log)
     if not rows:
         log("Alpaca 5 分钟：没有新数据")
         return
-    df = pd.DataFrame(rows).rename(columns={"t": "time", "o": "Open", "h": "High", "l": "Low",
-                                            "c": "Close", "v": "Volume"})
-    df = _regular_session_ny(df.set_index(pd.to_datetime(df["time"], utc=True)))
+    df = _alpaca_frame(rows)
     merged = store.merge_save(cfg, "intraday", _intraday_name(cfg), df)
     log(f"Alpaca 5 分钟 {sym}: 新增 {len(df)} 根，本地共 {len(merged)} 根，"
         f"{merged.index[0].date()} 至 {merged.index[-1]}")
