@@ -14,8 +14,9 @@ from qqqnn.data import calendar
 
 from .contracts import config, digest, guard, require_training, results, validate, write_once
 from .evaluation import compare, score
-from .paths import calibration, simulate, summary
+from .paths import adaptive, band_inputs, feedback_row, simulate, summary
 from .snapshot import asof, features, samples, schedule, sessions
+from .tail import pot
 from .training import fit, predict_variance
 
 
@@ -60,7 +61,20 @@ def archive(category):
                 raise ValueError("存档格式")
             if category in ("影子", "验证"):
                 guard(record["target_end"], config())
+            if category == "验证" and (
+                record.get("scorer_version") != 4
+                or record.get("feature_hash") != _version()
+                or record.get("config_hash") != digest(config())
+            ):
+                continue
             if category == "影子":
+                if record.get("aci", {}).get("band") is not None:
+                    data = record["band_inputs"]
+                    radius = record["aci"]["band"] * np.array(data["width"])
+                    record["envelope"] = [
+                        (record["spot"] * np.exp(np.array(data["mid"]) + sign * radius)).tolist()
+                        for sign in (-1, 1)
+                    ]
                 record["prices"] = (record["spot"] * np.exp(record["log_quantiles"])).tolist()
             entries.append(record)
             if category == "验证":
@@ -70,9 +84,44 @@ def archive(category):
     return entries
 
 
+def revision():
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "source-" + _version()
+
+
+def notebooks():
+    current = _version()
+    found = []
+    for f in sorted((results() / "v2" / "kaggle").glob("*/*.ipynb")):
+        try:
+            manifest = read(f.parent / "manifest.json")
+            if manifest["meta"]["feature_hash"] != current or manifest["meta"][
+                "config_hash"
+            ] != digest(config()):
+                continue
+            found.append(
+                dict(
+                    name=f.name,
+                    path=f,
+                    count=len(manifest["tasks"]),
+                    weeks=manifest["weeks"],
+                    audit=manifest["audit"],
+                )
+            )
+        except (OSError, ValueError, KeyError):
+            continue
+    return found
+
+
 def _version():
     files = sorted(Path(__file__).parent.glob("*.py"))
-    return digest([hashlib.sha256(p.read_bytes()).hexdigest() for p in files])
+    return digest(
+        [hashlib.sha256(p.read_text(encoding="utf8").encode()).hexdigest() for p in files]
+    )
 
 
 def _calendar_hash():
@@ -101,7 +150,9 @@ def _events(date):
     }
 
 
-def _snapshot(date, cfg):
+def _snapshot(date, cfg, *, fetch_missing=False):
+    from .repair import overlay
+
     raw = ROOT / load_config()["paths"]["data_raw"]
 
     def load(p):
@@ -123,16 +174,18 @@ def _snapshot(date, cfg):
 
     daily = load(raw / "yahoo" / f"{cfg['symbol']}.parquet")
     bars = load(raw / "intraday" / f"{cfg['symbol']}_5m.parquet")
+    bars = overlay(bars, daily.index, cfg, fetch_missing)
     days = sessions(daily, bars, cfg["start"], date, cfg)
     events = _events(date)
     days = [replace(d, event=events.get(d.date, "")) for d in days]
-    return days, float(bars.at[calendar.session_slots(date)[-1], "Close"])
+    return days, float(daily.at[date, "Close"])
 
 
 def _hash(days):
     h = hashlib.sha256()
     for d in days:
         h.update(d.date.isoformat().encode())
+        h.update(digest([d.issue, d.halted, d.reviewed, d.missing]).encode())
         h.update(d.steps.tobytes())
     return h.hexdigest()
 
@@ -155,7 +208,7 @@ def train(day, variant):
     try:
         days, _ = _snapshot(date, cfg)
         model = fit(samples(days, cfg), date, cfg, variant)
-        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        sha = revision()
         meta = dict(
             schema=2,
             model_id=variant,
@@ -206,14 +259,21 @@ def predict(day, anchor, variant):
         raise ValueError("训练期数据已经修订")
     row = features(days, future, cfg)
     v = float(predict_variance(bundle["model"], pd.DataFrame([row]))[0])
-    records = [
-        read(p)["calibration_record"]
-        for p in (root / "scores").glob(f"*/{variant}.json")
-        if p.parent.name < day
-    ]
-    scale, mode, n = calibration(
+    records = []
+    for path in sorted((root / "scores").glob(f"*/{variant}.json")):
+        if path.parent.name >= day:
+            continue
+        archived = read(path)
+        if (
+            archived.get("scorer_version") == 4
+            and archived.get("config_hash") == meta["config_hash"]
+            and archived.get("feature_hash") == meta["feature_hash"]
+        ):
+            records.append(archived["calibration_record"])
+    state = adaptive(
         records, date + pd.Timedelta(hours=16, minutes=15), len(future), row["week_end"], cfg
     )
+    scale, mode, n = state["scale"], state["mode"], state["count"]
     grid, slots, info = simulate(days, future, v, cfg, events=_events(date), scale=scale)
     values = summary(grid, slots, spot, cfg)
     raw_radius = float(np.quantile(abs(grid[:, -1] - info["center"]), cfg["coverage"]) / scale)
@@ -232,6 +292,11 @@ def predict(day, anchor, variant):
         calibration=mode,
         count=n,
         raw_radius=raw_radius,
+        evt=pot(records, date + pd.Timedelta(hours=16, minutes=15), v, info["center"], cfg)
+        if row["week_end"]
+        else None,
+        aci=state,
+        band_inputs=band_inputs(grid, slots, scale, info),
         snapshot_hash=_hash(days),
     )
     write_once(root / "shadow" / day / f"{variant}.json", record)
@@ -251,11 +316,15 @@ def make_truth(day, variant):
     if _hash(history[: -len(future)]) != pred["snapshot_hash"]:
         raise ValueError("历史快照已变更")
     block = history[-len(future) :]
+    if any(d.issue for d in block):
+        raise ValueError("目标期含隔离日，不构造真值")
     steps = np.concatenate([d.steps for d in block])
     offset = 0
     times = []
     slots = []
+    observed = []
     for d in block:
+        observed.extend(i not in d.halted for i in range(2, len(d.steps) - 1, 3))
         times.extend(str(t + pd.Timedelta(minutes=5)) for t in calendar.session_slots(d.date)[2::3])
         slots.extend(range(offset + 3, offset + len(d.steps), 3))
         offset += len(d.steps)
@@ -268,6 +337,7 @@ def make_truth(day, variant):
         times=times,
         available_at=str(future[-1] + pd.Timedelta(hours=16, minutes=15)),
         log_returns=values[slots].tolist(),
+        observed=observed,
         realized_variance=sum(d.variance for d in block),
         truth_id=_hash(block),
         grid_min=float(values.min()),
@@ -289,8 +359,19 @@ def evaluate(path):
     validate(pred["meta"], cfg)
     if pred["forecast_id"] != f"{day}-{variant}" or pred["model_id"] != variant:
         raise ValueError("预测编号不匹配")
+    if pred["meta"]["feature_hash"] != _version():
+        raise ValueError("预测与评分代码版本不一致")
     record = score(pred, truth, cfg)
+    record.update(
+        config_hash=pred["meta"]["config_hash"], feature_hash=pred["meta"]["feature_hash"]
+    )
+    risk = pred.get("evt") or {}
+    if risk.get("p_crash") is not None:
+        record["evt_brier"] = (
+            risk["p_crash"] - float(truth["log_returns"][-1] < np.log1p(cfg["crash"]))
+        ) ** 2
     record["calibration_record"] = dict(
+        **feedback_row(pred, truth),
         origin="oof",
         forecast_id=pred["forecast_id"],
         available_at=truth["available_at"],
@@ -301,6 +382,8 @@ def evaluate(path):
         center=pred["center"],
         raw_radius=pred["raw_radius"],
     )
+    missed = record["calibration_record"]["path_miss"]
+    record["band_covered"] = None if missed is None else not missed
     if pred["week_end"]:
         # O 的事后方差只在评分函数内部出现，绝不返回给预测服务。
         history, _ = _snapshot(pd.Timestamp(day), cfg)
@@ -316,7 +399,10 @@ def references(history, pred, truth, cfg):
     target_v = float(truth["realized_variance"])
     if not np.isfinite(target_v) or target_v <= 0:
         raise ValueError("理想参照需要有效的已实现方差")
-    for name, v in [("B0", np.mean([d.variance for d in history]) * len(future)), ("O", target_v)]:
+    for name, v in [
+        ("B0", np.mean([d.variance for d in history if not d.issue]) * len(future)),
+        ("O", target_v),
+    ]:
         grid, slots, info = simulate(
             history, future, v, cfg, events=_events(pd.Timestamp(pred["cutoff"])), flat=name == "B0"
         )
@@ -339,6 +425,11 @@ def report(rows, weekly):
         selected[key] = entry
     metrics = [
         "target_end",
+        "kernel",
+        "evt_brier",
+        "band_covered",
+        "valid_points",
+        "skipped_points",
         "model_id",
         "crps",
         "coverage80",

@@ -14,10 +14,14 @@ class Day:
     date: pd.Timestamp
     steps: np.ndarray
     event: str = ""
+    issue: str = ""
+    halted: tuple[int, ...] = ()
+    reviewed: bool = False
+    missing: tuple[str, ...] = ()
 
     @property
     def variance(self):
-        return float(self.steps @ self.steps)
+        return float("nan") if self.issue else float(self.steps @ self.steps)
 
 
 def asof(records, cutoff):
@@ -38,20 +42,49 @@ def asof(records, cutoff):
     )
 
 
-def session(day, bars, previous, close, tolerance, event=""):
+@lru_cache(maxsize=8192)
+def _slots(d):
+    return tuple(calendar.session_slots(d))
+
+
+def session(day, bars, previous, close, tolerance, event="", *, halt=None, reviewed=None):
     day = pd.Timestamp(day)
-    slots = pd.DatetimeIndex(calendar.session_slots(day))
-    if not bars.index.equals(slots):
-        raise ValueError(f"{day.date()} 盘中网格缺失、重复或错位")
-    prices = np.r_[previous, bars.Open.iloc[0], bars.Close.to_numpy(float)]
+    slots = pd.DatetimeIndex(_slots(day))
+    if (
+        not bars.index.is_unique
+        or not bars.index.is_monotonic_increasing
+        or not bars.index.isin(slots).all()
+    ):
+        raise ValueError("盘中网格重复或错位")
+    missing = slots.difference(bars.index)
+    halted = ()
+    if len(missing):
+        if not halt:
+            raise ValueError("盘中网格缺失")
+        start, end = (day + pd.Timedelta(t) for t in halt)
+        allowed = slots[(slots >= start) & (slots + pd.Timedelta(minutes=5) <= end)]
+        if not missing.isin(allowed).all() or slots[0] in missing:
+            raise ValueError("缺口超出已核实的全市场停牌区间")
+        halted = tuple(int(i) for i in slots.get_indexer(missing))
+    # 只延用上次成交标记，不创造交易、复牌前价格或成交量。已有 NaN 不填。
+    marks = bars.Close.reindex(slots, method="ffill").to_numpy(float)
+    prices = np.r_[previous, bars.Open.iloc[0], marks]
     if not np.isfinite(np.r_[prices, close]).all() or min(prices.min(), close) <= 0:
         raise ValueError("价格无效")
-    if abs(prices[-1] / close - 1) > tolerance:
-        raise ValueError("日线与分钟收盘偏差超限")
+    conflict = bool(abs(prices[-1] / close - 1) > tolerance)
+    if conflict:
+        if (
+            not reviewed
+            or not np.allclose([close, prices[-1]], reviewed, atol=0.0001, rtol=0)
+            or not bars.Low.iloc[-1] <= close <= bars.High.iloc[-1]
+        ):
+            raise ValueError("日线与分钟收盘偏差超限或行情已修订")
+    # 所有交易日统一使用同一未复权日线终点，下一日从该终点继续。
+    prices[-1] = close
     steps = np.diff(np.log(prices))
     if not np.any(steps):
         raise ValueError("全日零方差")
-    return Day(day, steps, event)
+    return Day(day, steps, event, halted=halted, reviewed=conflict)
 
 
 def sessions(daily, bars, start, cutoff, cfg):
@@ -67,12 +100,28 @@ def sessions(daily, bars, start, cutoff, cfg):
         if d not in groups.groups or d not in daily.index or prev not in daily.index:
             raise ValueError(f"{d.date()} 数据不完整")
         bars_d = groups.get_group(d)
-        bars_d = bars_d.loc[: calendar.session_slots(d)[-1]]
-        days.append(
-            session(
-                d, bars_d, daily.at[prev, "Close"], daily.at[d, "Close"], cfg["close_tolerance"]
+        bars_d = bars_d.loc[: _slots(d)[-1]]
+        try:
+            current = session(
+                d,
+                bars_d,
+                daily.at[prev, "Close"],
+                daily.at[d, "Close"],
+                cfg["close_tolerance"],
+                halt=cfg.get("market_halts", {}).get(str(d.date())),
+                reviewed=cfg.get("reviewed_close", {})
+                .get(cfg.get("symbol"), {})
+                .get(str(d.date())),
             )
-        )
+        except ValueError as exc:
+            # 仅隔离已复核的历史缺口，未知问题和截止日仍阻断。
+            if str(d.date()) not in cfg.get("quarantine", []) or d == dates[-1]:
+                raise ValueError(f"{d.date()} {exc}") from exc
+            if str(exc) != "盘中网格缺失":
+                raise
+            missing = pd.DatetimeIndex(_slots(d)).difference(bars_d.index)
+            current = Day(d, np.empty(0), issue=str(exc), missing=tuple(missing.strftime("%H:%M")))
+        days.append(current)
     return days
 
 
@@ -97,6 +146,8 @@ def features(history, future, cfg):
     if len(history) < max(w) or not len(future) or future[0] <= history[-1].date:
         raise ValueError("历史或预测窗口无效")
     rv = np.array([d.variance for d in history[-max(w) :]])
+    if not np.isfinite(rv).all():
+        raise ValueError("近期特征窗口含隔离日")
     last = history[-1]
     ret = last.steps[1:]
     # 只用已结束的盘中曲线。半日盘等比例映射到相同的 26 个位置。
@@ -135,6 +186,8 @@ def samples(days, cfg):
         if pd.isna(end) or end > dates[-1] or end >= pd.Timestamp(cfg["holdout"]):
             continue
         j = dates.get_loc(end)
+        if any(d.issue for d in days[i - max(cfg["windows"]) + 1 : j + 1]):
+            continue
         row = features(days[i - max(cfg["windows"]) + 1 : i + 1], dates[i + 1 : j + 1], cfg)
         row["variance"] = sum(d.variance for d in days[i + 1 : j + 1])
         rows.append(row)

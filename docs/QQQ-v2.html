@@ -42,19 +42,26 @@
 <h2 id="data">1　研究单位与时间边界</h2><p>上一交易周最后一次收盘预测下一整周。周中从当前收盘预测至本周结束。令 h 表示剩余交易日数。短周也有整周预测，不能简单按 h = 5 筛选。每个常规交易日有 26 个 15 分钟收盘点，提前收盘按真实日历缩短。</p>
 <p>对第 d 天，令 g 为前收盘至当日开盘的对数收益，r 为不含隔夜跳空的相邻五分钟对数收益。目标为</p><div class="eq">V = Σ<sub>d</sub> (g<sub>d</sub>² + Σ<sub>j</sub> r<sub>d,j</sub>²)</div>
 <p>例如隔夜涨约 1%、盘中两段对数收益为 +2% 与 −2%，该例方差近似 0.0009，波动约 3%。盘中涨跌抵消了终点变化，风险仍然存在。宏观数据按实际发布日期入库，已知的未来事件只有日程，没有公布值。按目标周向前扩窗，每次只使用已完整揭晓的标签。</p>
+<p><b>缺失与停牌　</b>按纽约交易时间识别提前收盘。对于 2020 年 3 月 9、12、16、18 日，仅当缺少的整根五分钟线完全位于交易所报告的暂停期间 [9]，才沿用最近一次成交价作为静止标记。没有交易的时段不虚构成交量。复牌后的价格变动归入下一根有成交的线。若 15 分钟终点依赖静止标记，则所有候选共同跳过该评分点。停牌记录只用于事后处理，不能提前作为预测输入。</p>
+<p><b>收盘口径　</b>收盘竞价与分钟聚合边界会影响最后一次价格记录 [10]。本项目把未复权日线收盘作为日内最后一个终点及下一日跳空起点。超过 0.3% 时只接受预登记且落在末根高低范围内的三组价对。这是研究口径，不能据此认定哪个数据商有错。旧记录发生修订时须再次核实。</p>
+<p><b>来源不明的缺口　</b>2016 年 2 月 2 日和 22 日的九根线等待原始成交数据核对。补取需要完整一分钟数据，并匹配缺口两侧价格。缺口未解决时排除相关特征和标签窗口。2023-12-22 快照预检有 1,951 行、404 个目标周，包含预热与验证，不代表样本外成绩。</p>
 <h2 id="fit">2　估计条件方差</h2><p>HAR 用不同时间尺度描述波动持续性 [1]。本提案以过去 1、5、22 个交易日的已实现方差以及期限和日历信息拟合日均对数方差，再用训练期残差校正还原偏差。将估计的总方差记为 H。神经网络只学习修正量 gθ，初始化为零修正。</p>
 <div class="eq">V̂ = H · exp(g<sub>θ</sub>(x))<br>QLIKE = V / V̂ − log(V / V̂) − 1</div>
-<p>当 gθ 为 0 时结果等于基准。正值放大方差，负值缩小方差。每个样本的 H 必须来自仅用更早数据的预测。同一目标周内各行权重总和为一，避免五天周比短周在损失中占更大权重。首个扩展实验只增加日内曲线主成分，检验走势顺序是否提供增量信息 [6]。</p>
+<p>QLIKE 对某些代理误差的稳健性依赖条件无偏等假设 [11]，不能消除选择性缺失造成的偏差。这里对总方差使用 QLIKE，HAR 基准单独使用对数岭回归。当 gθ 为 0 时结果等于基准。正值放大方差，负值缩小方差。每个样本的 H 必须来自仅用更早数据的预测。同一目标周内各行权重总和为一，避免五天周比短周在损失中占更大权重。首个扩展实验只增加日内曲线主成分，检验走势顺序是否提供增量信息 [6]。</p>
 <h2 id="paths">3　由一个分布回答多个问题</h2><p>按过滤历史模拟的思路 [2]，将历史每日收益按当时尺度标准化，保留隔夜跳空和盘中顺序，再从过去连续日块抽取情景。按抽样池的预期平方和缩放至目标方差，允许每条路径的实际波动不同。先生成 5 分钟路径，再取 15 分钟端点。正常日、提前收盘与重大事件的可用样本数分别记录。</p>
 <div class="eq">P̂(跌超 3%) = 路径终点低于 0.97 S₀ 的条数 / 总路径数</div>
-<p>每个时间点的第 10 与第 90 百分位围成中心 80% 区间。若要声明整条路径都在带内，另用已结束各周的最大标准化偏离校准同步包络。只用历史样本外误差，按剩余交易日分组，每个结果更新一次。自适应校准 [3] 不保证每个市场状态都有相同覆盖率。</p>
+<p>每个时间点的第 10 与第 90 百分位围成中心 80% 区间。若要声明整条路径都在带内，另用已结束各周的最大标准化偏离校准同步包络。只用历史样本外误差，按剩余交易日分组，每个结果更新一次。期末反馈按偏离方向选择原始左、右半径，历史误差与相应半径之比用于缩放。同步包络另用原始路径中位数与逐点半宽计算全期最大标准化偏差，排除无成交评分点。两个序列分别更新 [3]。</p>
 <p>最高价和最低价必须来自同一路径。5 分钟端点之间可能越界，隔夜也可能直接跳过阈值。没有区间内极值修正时只报告网格触及率。连续布朗桥属于候选近似，跳跃行情下需要单独验证。</p>
+<div class="eq">α<sub>t+1</sub> = clip[α<sub>t</sub> + 0.02 × (0.2 − miss<sub>t</sub>), 0.02, 0.50]</div>
+<p>miss 为实际发出区间的越界指示。失误降低下一期 α，经验分位数通常升高。至少 26 项后启用。同期限同锚点不足时，期末可回退到同期限池，同步包络不跨组。截断、延迟与有限样本使该实现不承诺每种市场状态下精确覆盖。</p>
+<p><b>独立尾部对照 [12]　</b>整周损失取预测中心减实际对数收益，再除以预测波动。对高于经验 90% 阈值的超额使用广义帕累托矩估计。至少 25 个超额，形状参数须位于 (−0.5,0.5)，并检查支撑域。输出 99% 对数损失 VaR 和 ES。只有跌超 3% 对应的标准化阈值进入可估计尾部时才报概率。独立比较 Brier 得分，不改变路径。</p>
 <h2 id="eval">4　评分及可证伪的假设</h2><p>CRPS 衡量预测分布与实际结果的距离，越低越好 [4]。X 与 X′ 是同一预测分布的独立抽样，y 是真实累计对数收益。</p>
 <div class="eq">CRPS = E|X − y| − ½ E|X − X′|</div>
-<p>先平均同一周各时点，再对周等权。统一采用 21 个分位点积分，另以有限样本公平评分检查离散误差 [5]。逐点分数无法识别全部时间依赖，另报周高低、振幅、触及概率损失和整周包络覆盖。多维 Fourier 评分 [7] 仅列为待验证的路径诊断。</p>
+<p>先平均同一周各时点，再对周等权。统一采用 21 个分位点积分，另以有限样本公平评分检查离散误差 [5]。逐点分数无法识别全部时间依赖，另报周高低、振幅、触及概率损失和整周包络覆盖。另用高斯核 [13] 检查联合路径。固定取每组模拟的前 128 条完整路径，按共同可观测点计算均方距离 D，核为 exp(−D / 2h²)，对 h 为 0.005、0.02、0.05 的结果取均值。经验核分为 ½ + ½ 平均路径对相似度 − 平均路径与真值相似度，包含对角项，越小越好。Fourier 评分 [7] 留作后续候选。</p>
 <div class="eq">偏差分 = 100 × Σ(B₀ − M) / Σ(B₀ − O)</div>
 <p>B₀ 是长期历史基准的周误差，M 是候选误差，O 是事后已知目标周方差的固定参照误差。O 不参与训练。若三者分别为 10、6.5、5，示例得 70 分。该分数衡量相对改进，不能读作预测正确率，也可能超过 100。</p>
-<p>分母不稳定时隐藏分数并显示原始差。若分母稳定为正，检验每周 (B₀−M)−0.7(B₀−O) 的总体均值是否大于零。对连续目标周配对分块重采样，报告区间与块长敏感性。是否采用模型另与 HAR 比较，必须同时考察压力期、尾部损失与失败率。</p>
+<p>分母不稳定时隐藏分数并显示原始差。若分母稳定为正，检验每周 (B₀−M)−0.7(B₀−O) 的总体均值是否大于零。共同评分周有缺口时暂停区间推断和偏差分。对连续目标周配对分块重采样，报告区间与块长敏感性。是否采用模型另与 HAR 比较，必须同时考察压力期、尾部损失与失败率。</p>
+<p><b>区间解释 [14]　</b>对周均分子、分母及相对 HAR 的增益，使用 Bartlett 核、8 阶滞后的 HAC 协方差。反演比值检验得到 Fieller 型 95% 集合，允许半无限、分裂、全实数或空集。单侧检验以渐近正态近似计算，方差为零时不报告 p 值。另对 HAR 增益使用 4、8、13 周循环块重采样。检查未校正候选筛选偏差，不能用作自动上线依据。</p>
 <h2 id="limits">5　局限、复现与结果状态</h2><p>分钟数据可用期较短，市场结构变化会削弱历史重采样。先冻结指标、候选和停止规则，再由唯一候选进入锁定评估。每个预测记录版本、截止时间、数据摘要与随机种子，保留错过发布的记录。回填单独展示，实盘原件只读。实时基准设计参考 CREF [8]。</p>
 <p><b>研究状态　</b>尚未拟合或测试 v2。论文中的层宽、分组、参数和目标均为设计选择。引用研究的样本、期限或资产可能不同，不能推出对 QQQ 的改进幅度。</p>
 <h2 id="refs">参考文献</h2><ol class="ref">
@@ -65,7 +72,13 @@
 <li>Ferro (2014). <a href="https://doi.org/10.1002/qj.2270">Fair scores for ensemble forecasts</a>. QJRMS.</li>
 <li><a href="https://arxiv.org/abs/2611.38974">Conditional Extreme Market Risk Forecasting from Intraday Return Curves</a>. 2026 预印本。</li>
 <li>Kunkel, Trabs & Gneiting. <a href="https://arxiv.org/abs/2612.00385">Minimax theory for distributional regression under a general class of multivariate scoring rules</a>. 2026 预印本。</li>
-<li>Amazon 等 (2026). <a href="https://www.amazon.science/amazon.science/publications/cref-forecasting-benchmarks-for-age-of-agents">CREF: Forecasting benchmarks for the age of agents</a>. NeurIPS.</li></ol>
+<li>Amazon 等 (2026). <a href="https://www.amazon.science/amazon.science/publications/cref-forecasting-benchmarks-for-age-of-agents">CREF: Forecasting benchmarks for the age of agents</a>. NeurIPS.</li>
+<li>NYSE. <a href="https://www.nyse.com/publicdocs/nyse/markets/nyse/Report_of_the_Market-Wide_Circuit_Breaker_Working_Group.pdf">Report of the Market-Wide Circuit Breaker Working Group</a>.</li>
+<li>Nasdaq. <a href="https://classic.nasdaqtrader.com/content/ProductsServices/Trading/Crosses/openclose_faqs.pdf">Opening and Closing Cross FAQs</a>.</li>
+<li>Patton (2011). <a href="https://public.econ.duke.edu/~ap172/Patton_vol_proxies_JoE_2011.pdf">Volatility forecast comparison using imperfect volatility proxies</a>. Journal of Econometrics.</li>
+<li>McNeil & Frey (2000). <a href="https://www.sfu.ca/~rjones/econ811/readings/mcneilfrey00.pdf">Estimation of Tail-Related Risk Measures for Heteroscedastic Financial Time Series</a>.</li>
+<li>Ziegel, Ginsbourger & Dümbgen. <a href="https://arxiv.org/abs/2206.07588">Characteristic kernels on Hilbert spaces, Banach spaces, and on sets of measures</a>.</li>
+<li>von Luxburg & Franz. <a href="https://arxiv.org/abs/0711.0198">A Geometric Approach to Confidence Sets for Ratios</a>.</li></ol>
 </article></div></section>
 <footer>QQQ　/　方法评审原型　·　只读演示　·　未加载行情、权重或实盘记录</footer></main>
 <script>

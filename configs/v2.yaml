@@ -24,3 +24,27 @@ coverage: 0.8
 crash: -0.03
 block_length: 8
 replicates: 2000
+device: auto
+quarantine: ["2016-02-02", "2016-02-22"]
+# 纽约时间。NYSE MWCB Working Group 报告第 II 节，按实际触发与重开时间。
+market_halts:
+  "2020-03-09": ["09:34:13", "09:49:13"]
+  "2020-03-12": ["09:35:44", "09:50:44"]
+  "2020-03-16": ["09:30:01", "09:45:01"]
+  "2020-03-18": ["12:56:17", "13:11:17"]
+# 经本地行情复核的日收盘、末根分钟收盘，仅适用此资产与原始数值。
+reviewed_close:
+  QQQ:
+    "2018-10-29": [163.23, 163.72]
+    "2020-02-28": [205.80, 206.67]
+    "2020-03-13": [192.34, 193.96]
+
+aci_step: 0.02
+aci_bounds: [0.02, 0.5]
+evt_threshold: 0.9
+evt_min_excess: 25
+evt_quantile: 0.99
+kernel_paths: 128
+kernel_bandwidths: [0.005, 0.02, 0.05]
+hac_lags: 8
+sensitivity_blocks: [4, 8, 13]

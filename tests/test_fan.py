@@ -72,6 +72,7 @@ def test_video_renders_frames(tmp_path):
     import json
     import shutil
     import subprocess
+    from pathlib import Path
 
     from qqqnn.pipeline import save_snapshots
     from qqqnn.viz import video
@@ -90,7 +91,9 @@ def test_video_renders_frames(tmp_path):
                   "main": "up", "main_prob": 0.55, "actual_close": S0 + 0.5, "actual_ret": 0.005, "hit": True,
                   "in_band": True}, index=weeks).to_parquet(tmp_path / "weekly_track.parquet")
     out = video.render(tmp_path, tmp_path / "t.mp4", "9x16", frames_per_week=2, fps=10)
-    info = json.loads(subprocess.run([video.ffmpeg_path().replace("ffmpeg", "ffprobe"), "-v", "error", "-show_entries",
+    ffmpeg = Path(video.ffmpeg_path())
+    ffprobe = ffmpeg.with_name("ffprobe" + ffmpeg.suffix)
+    info = json.loads(subprocess.run([str(ffprobe), "-v", "error", "-show_entries",
                                       "stream=width,height,nb_frames", "-of", "json", str(out)],
                                      capture_output=True, text=True).stdout)["streams"][0]
     assert (info["width"], info["height"]) == (1080, 1920)

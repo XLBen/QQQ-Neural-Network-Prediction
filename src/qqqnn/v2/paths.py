@@ -6,10 +6,10 @@ import pandas as pd
 from qqqnn.data import calendar
 
 
-def calibration(records, cutoff, h, anchor, cfg):
+def eligible_records(records, cutoff):
     eligible = {}
     for r in records:
-        if r["origin"] not in ("oof", "live") or r["h"] != h:
+        if r["origin"] not in ("oof", "live"):
             continue
         if max(pd.Timestamp(r["available_at"]), pd.Timestamp(r["target_end"])) > pd.Timestamp(
             cutoff
@@ -19,22 +19,95 @@ def calibration(records, cutoff, h, anchor, cfg):
         if key in eligible and eligible[key] != r:
             raise ValueError("复盘重复且不一致")
         eligible[key] = r
-    pool = list(eligible.values())
-    group = [r for r in pool if r["week_end"] == anchor]
-    if len(group) < cfg["min_calibration"]:
-        group = pool
-    if len(group) < cfg["min_calibration"]:
-        return 1.0, "未校准", len(group)
-    if any(r["raw_radius"] <= 0 for r in group):
-        raise ValueError("原始预测半径无效")
-    ratios = np.array([abs(r["actual_log_return"] - r["center"]) / r["raw_radius"] for r in group])
-    if not np.isfinite(ratios).all() or (ratios < 0).any():
-        raise ValueError("校准记录无效")
-    k = min(len(group), int(np.ceil((len(group) + 1) * cfg["coverage"])))
-    scale = float(np.sort(ratios)[k - 1])
+    return sorted(eligible.values(), key=lambda r: (r["available_at"], r["forecast_id"]))
+
+
+def feedback(pool, cfg, path=False):
+    """只回放实际发出区间的错失，路径包络和期末分别更新。"""
+    target = 1 - cfg["coverage"]
+    alpha = target
+    values = []
+    for r in pool:
+        if path:
+            if "path_ratio" not in r:
+                continue
+            ratio = r["path_ratio"]
+            miss = r.get("path_miss")
+        else:
+            err = r["actual_log_return"] - r["center"]
+            radius = r.get("left_radius" if err < 0 else "right_radius", r["raw_radius"])
+            if radius <= 0:
+                raise ValueError("原始预测半径无效")
+            ratio = abs(err) / radius
+            miss = r.get("miss")
+        if not np.isfinite(ratio) or ratio < 0:
+            raise ValueError("校准记录无效")
+        values.append(ratio)
+        if miss is not None:
+            alpha = float(
+                np.clip(alpha + cfg["aci_step"] * (target - int(miss)), *cfg["aci_bounds"])
+            )
+    n = len(values)
+    if n < cfg["min_calibration"]:
+        return None, alpha, n
+    k = min(n, int(np.ceil((n + 1) * (1 - alpha))))
+    scale = float(np.sort(values)[k - 1])
     if scale <= 0:
         raise ValueError("校准尺度无效")
-    return scale, "同期限" if group == pool else "同期限同锚点", len(group)
+    return scale, alpha, n
+
+
+def adaptive(records, cutoff, h, anchor, cfg):
+    pool = [r for r in eligible_records(records, cutoff) if r["h"] == h]
+    group = [r for r in pool if r["week_end"] == anchor]
+    fallback = len(group) < cfg["min_calibration"]
+    scale, alpha, n = feedback(pool if fallback else group, cfg)
+    band, band_alpha, band_n = feedback(group, cfg, path=True)
+    return dict(
+        scale=scale or 1.0,
+        alpha=alpha,
+        count=n,
+        band=band,
+        band_alpha=band_alpha,
+        band_count=band_n,
+        mode="未校准" if scale is None else ("同期限" if fallback else "同期限同锚点"),
+    )
+
+
+def calibration(records, cutoff, h, anchor, cfg):
+    state = adaptive(records, cutoff, h, anchor, cfg)
+    return state["scale"], state["mode"], state["count"]
+
+
+def band_inputs(grid, slots, scale, info):
+    # 先消除期末校准的作用，防止同步包络被二次放宽。
+    drift = info["center"] * (np.asarray(slots) + 1) / grid.shape[1]
+    raw = (grid[:, slots] - drift) / scale + drift
+    lo, mid, hi = np.quantile(raw, [0.1, 0.5, 0.9], axis=0)
+    width = np.maximum((hi - lo) / 2, 1.0e-10)
+    return dict(
+        mid=mid.tolist(),
+        width=width.tolist(),
+        left_radius=float(drift[-1] - lo[-1]),
+        right_radius=float(hi[-1] - drift[-1]),
+    )
+
+
+def feedback_row(pred, truth):
+    y = np.asarray(truth["log_returns"])
+    mask = np.asarray(truth["observed"], bool)
+    b = pred["band_inputs"]
+    ratio = float(np.max(np.abs(y - np.asarray(b["mid"]))[mask] / np.asarray(b["width"])[mask]))
+    bound = pred["aci"]["band"]
+    q = pred["log_quantiles"]
+    return dict(
+        left_radius=b["left_radius"],
+        right_radius=b["right_radius"],
+        miss=not (q[2][-1] <= y[-1] <= q[-3][-1]),
+        path_ratio=ratio,
+        path_miss=None if bound is None else ratio > bound,
+        variance=pred["variance"],
+    )
 
 
 def simulate(history, days, variance, cfg, events=None, scale=1.0, flat=False):
@@ -64,7 +137,7 @@ def simulate(history, days, variance, cfg, events=None, scale=1.0, flat=False):
     # 用前期尺度而非当日真实波动标准化，避免锁死单路径方差。
     rv = np.array([d.variance for d in history])
     local = pd.Series(rv).shift().rolling(cfg["windows"][-1], min_periods=1).mean().to_numpy()
-    pool = [i for i in pool if i > 0]
+    pool = [i for i in pool if i > 0 and np.isfinite(local[i : i + horizon]).all()]
     if len(pool) < cfg["min_blocks"]:
         raise ValueError("尺度预热不足")
     blocks = np.stack(
@@ -84,7 +157,7 @@ def simulate(history, days, variance, cfg, events=None, scale=1.0, flat=False):
     if not np.isfinite(energy) or energy <= 0:
         raise ValueError("抽样池无有效波动")
     rng = np.random.default_rng(cfg["seed"])
-    drift = np.mean([d.steps.sum() for d in history]) * horizon
+    drift = np.mean([d.steps.sum() for d in history if not d.issue]) * horizon
     draws = (
         centered[rng.integers(len(pool), size=cfg["paths"])] * np.sqrt(variance / energy) * scale
     )
@@ -116,6 +189,8 @@ def summary(grid, slots, spot, cfg):
         spot=float(spot),
         levels=levels.tolist(),
         log_quantiles=quantiles.tolist(),
+        # 模拟行独立同分布，固定前缀让所有候选共用相同的路径编号。
+        joint_paths=grid[: cfg["kernel_paths"], slots].tolist(),
         range_quantiles=np.quantile(np.ptp(grid, axis=1), levels).tolist(),
         min_quantiles=np.quantile(grid.min(1), levels).tolist(),
         max_quantiles=np.quantile(grid.max(1), levels).tolist(),

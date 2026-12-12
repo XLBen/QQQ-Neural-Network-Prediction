@@ -1,5 +1,6 @@
 """v2 只读工作台。通过 st.navigation 隔离旧 pages 下的启动入口。"""
 
+import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -43,13 +44,63 @@ def valid(category):
     return [row for row in rows if "error" not in row]
 
 
+def choose_shadow():
+    # Keep the selector lightweight: each forecast also contains 128 complete paths.
+    cfg = service.config()
+    paths = {
+        f"{p.parent.name}-{p.stem}": p
+        for p in sorted((service.results() / "v2/shadow").glob("*/*.json"), reverse=True)
+        if p.parent.name < cfg["holdout"]
+    }
+    if not paths:
+        return None
+    key = st.selectbox("选择预测", list(paths))
+    try:
+        record = service.read(paths[key])
+        service.guard(record["target_end"], cfg)
+        if record["forecast_id"] != key:
+            raise ValueError("预测标识与文件名不一致")
+        if record.get("aci", {}).get("band") is not None:
+            data = record["band_inputs"]
+            radius = record["aci"]["band"] * np.array(data["width"])
+            record["envelope"] = [
+                (record["spot"] * np.exp(np.array(data["mid"]) + sign * radius)).tolist()
+                for sign in (-1, 1)
+            ]
+        record["prices"] = (record["spot"] * np.exp(record["log_quantiles"])).tolist()
+        return record
+    except (ValueError, TypeError, OSError, KeyError, PermissionError, AttributeError):
+        st.warning("此预测不可读或已锁定。")
+        return None
+
+
+def validation_rows():
+    cfg = service.config()
+    code, settings = service._version(), service.digest(cfg)
+    rows = []
+    for path in sorted((service.results() / "v2/scores").glob("*/*.json"), reverse=True):
+        if path.parent.name >= cfg["holdout"]:
+            continue
+        try:
+            record = service.read(path)
+            service.guard(record["target_end"], cfg)
+            if (
+                record.get("scorer_version"),
+                record.get("feature_hash"),
+                record.get("config_hash"),
+            ) != (4, code, settings):
+                continue
+            rows.append(record)
+            rows.extend(record.get("references", []))
+        except (ValueError, TypeError, OSError, KeyError, PermissionError, AttributeError):
+            st.warning(f"{path.parent.name} {path.stem} 不可读或已锁定。")
+    return rows
+
+
 def forecast():
     title("FORECAST", "价格路径工作台")
     st.caption("仅展示开发期影子预测。正式发布已锁定，历史实盘在预测存档中查看。")
-    rows = valid("影子")
-    pred = None
-    if rows:
-        pred = st.selectbox("选择预测", rows, format_func=lambda r: r["forecast_id"])
+    pred = choose_shadow()
     c1, c2, c3 = st.columns(3)
     for col, key, label in [
         (c1, "p_up", "期末上涨"),
@@ -57,6 +108,10 @@ def forecast():
         (c3, "grid_down", "网格触及 −3%"),
     ]:
         col.metric(label, f"{pred[key]:.1%}" if pred else "—")
+    if pred:
+        st.caption(
+            "上涨概率来自路径抽样。2023 年 B1 和 M1 在全部 52 周都判涨，不能据此判断下跌风险。"
+        )
     chart, side = st.columns([2.3, 1])
     with chart:
         with st.container(border=True):
@@ -83,6 +138,16 @@ def forecast():
                 fig.add_scatter(
                     x=pred["times"], y=pred["prices"][10], name="中位数", line_color="#10675e"
                 )
+                if "envelope" in pred and st.checkbox("显示同步包络", value=True):
+                    for j, boundary in enumerate(pred["envelope"]):
+                        fig.add_scatter(
+                            x=pred["times"],
+                            y=boundary,
+                            line=dict(color="#ca8236", dash="dot"),
+                            name="同步包络",
+                            showlegend=j == 0,
+                            mode="lines",
+                        )
                 fig.update_xaxes(type="category", nticks=6)
                 st.plotly_chart(fig, width="stretch")
             else:
@@ -105,20 +170,67 @@ def forecast():
             st.caption("文件存在不代表数据完整。")
             st.write("保留集锁定于", state["holdout"])
             if pred:
-                st.json(pred["meta"])
+                if pred.get("aci"):
+                    st.caption("期末与同步包络分别反馈，样本不足时不显示包络。")
+                    st.json(pred["aci"], expanded=False)
+                if pred.get("evt"):
+                    tail = pred["evt"]
+                    st.markdown("**极端下跌 · 独立研究对照**")
+                    st.write(tail["status"])
+                    if tail["p_crash"] is not None:
+                        st.metric("尾部跌超 3%", f"{tail['p_crash']:.2%}")
+                    st.caption(f"已揭晓 {tail['n']} 周 · 超额 {tail['excess']} 周")
+                    st.json(tail, expanded=False)
+                st.json(pred["meta"], expanded=False)
 
 
 def report():
     title("VALIDATION", "验证报告")
-    rows = valid("验证")
+    rows = validation_rows()
     scope = st.radio("口径", ["整周", "周中"], horizontal=True)
+    years = sorted(
+        {r["target_end"][:4] for r in rows if r["week_end"] == (scope == "整周")}, reverse=True
+    )
+    if years:
+        year = st.selectbox("目标年份", [*years, "全部年份"])
+        if year != "全部年份":
+            rows = [r for r in rows if r["target_end"].startswith(year)]
+        st.caption("按目标周结束日期筛选。本次实验以 2023 年为评估期，之前的记录用于预热。")
     view = service.report(rows, scope == "整周")
     if view["rows"]:
+        pair = view["comparisons"].get("M1", {})
+        if pair.get("weeks"):
+            a, b, c = st.columns(3)
+            a.metric("共同目标周", pair["weeks"])
+            gain = pair.get("har_gain")
+            b.metric("B1 − M1 · CRPS 差值", f"{gain:+.7f}" if gain is not None else "—")
+            skill = pair.get("skill")
+            c.metric("M1 路径分", f"{skill:.2f}" if skill is not None else "—")
+            st.caption(
+                "CRPS 越低越好，差值为正代表 M1 占优。路径分衡量相对基准的改善，不能解释为方向准确率。"
+            )
+        if scope == "整周" and year == "2023" and pair.get("weeks") == 52:
+            st.warning("历史实验中 B1 和 M1 均有 52 周判涨，下跌召回率为零。方向功能未通过验收。")
+            metrics = ROOT / "reports" / "v22-metrics.json"
+            if metrics.is_file():
+                with st.expander("v2.2 · 已归档的 2023 探索实验"):
+                    record = service.read(metrics)
+                    result = record["path_comparison"]
+                    st.metric("候选路径分", f"{result['skill']:.2f}")
+                    st.caption(
+                        "固定历史报告，非本次实时重算。相对未校准 B1 的差异区间跨零。候选未发布。"
+                    )
+                    st.json(record, expanded=False)
         st.dataframe(view["rows"], hide_index=True)
     else:
         st.info("当前口径暂无 v2 评分。未合并任何旧模型成绩。")
     for name, comparison in view["comparisons"].items():
         with st.expander(name + " · 同周配对"):
+            if comparison.get("warning"):
+                st.warning(comparison["warning"])
+            if "fieller" in comparison:
+                st.write("Fieller 95% 集合", comparison["fieller"]["kind"])
+                st.caption("区间端点 null 表示无穷。单侧 p 值为渐近估计，未用于自动发布。")
             st.json(comparison)
     st.caption("70 分是研究目标。样本不足或分母不稳定时不显示偏差分。")
     method("评价与检验")
@@ -140,6 +252,21 @@ def training():
     ]:
         with st.expander(label):
             st.write(detail)
+    st.subheader("Kaggle · 本地任务")
+    jobs = service.notebooks()
+    if not jobs:
+        st.caption("尚无匹配当前代码与配置的 Notebook。")
+    for item in jobs:
+        with st.expander(f"{item['name']} · {item['count']} 个锚点"):
+            st.caption("仅下载本地文件，请保持私有。恢复时需将上次保存的输出挂载到新会话。")
+            st.download_button(
+                "下载预检 Notebook",
+                item["path"].read_bytes(),
+                item["name"],
+                "application/x-ipynb+json",
+                key=item["path"].parent.name,
+            )
+            st.json(item["audit"], expanded=False)
     st.json(state)
     method("方差训练")
 
@@ -147,6 +274,11 @@ def training():
 def archive():
     title("ARCHIVE", "预测存档")
     kind = st.radio("来源", ["实盘", "回填", "影子"], horizontal=True)
+    if kind == "影子":
+        record = choose_shadow()
+        if record:
+            st.json(record, expanded=False)
+        return
     rows = valid(kind)
     if not rows:
         st.info("该类别没有可展示记录。")

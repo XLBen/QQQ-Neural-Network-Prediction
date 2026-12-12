@@ -32,7 +32,7 @@ from matplotlib.patches import Rectangle  # noqa: E402
 
 from qqqnn.features.labels import FEATURE_LABELS  # noqa: E402
 
-FONT_FILES = ["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/PingFang.ttc",
+FONT_FILES = ["C:/Windows/Fonts/msyh.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/PingFang.ttc",
               "/System/Library/Fonts/STHeiti Medium.ttc"]
 BG, FG, MUTED = "#0E1117", "#E6E6E6", "#8A8F98"
 POS, NEG, UP, DOWN, BAND, PRICE = "#4C9BE8", "#E8574C", "#2CA02C", "#D62728", "#4C78A8", "#F0A202"
