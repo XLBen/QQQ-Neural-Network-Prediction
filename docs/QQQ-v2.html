@@ -1,0 +1,82 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QQQ · 价格路径研究</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#162f39;background:#f3f5f3;font:15px/1.75 "Segoe UI","Microsoft YaHei",sans-serif}header{background:#112f38;color:white}nav,main,.top{max-width:1160px;margin:auto;padding:0 28px}.top{display:flex;align-items:center;justify-content:space-between;padding-block:19px}.logo{font-size:19px;font-weight:650;letter-spacing:1px}.logo i{font:700 20px Georgia;color:#88dfc6;margin-right:14px}nav{display:flex;gap:24px;overflow:auto}button,select{font:inherit;color:inherit;cursor:pointer;background:white;border:1px solid #c8d6d2;border-radius:7px;padding:6px 13px}button:hover,select:hover{border-color:#128375;color:#128375}nav button{color:#b9cfce;background:none;border:0;border-radius:0;white-space:nowrap;padding:8px 0 13px;border-bottom:3px solid transparent}nav button.on,nav button:hover{color:white;border-color:#89dfc2}main{padding-block:32px 60px}h1,h2,h3,p{margin:0 0 12px}h1{font-size:clamp(24px,4vw,32px);line-height:1.35;letter-spacing:-.6px}h2{font-size:19px}h3{font-size:16px}small,.muted,footer{color:#62797b;font-size:13px}.eyebrow{font:600 12px/2.4 monospace;letter-spacing:1.6px;color:#107466}.pill{font-size:12px;background:#244853;color:#d5eee6;border-radius:20px;padding:5px 12px}.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.grid,.stats{display:grid;grid-template-columns:minmax(0,2.35fr) minmax(230px,1fr);gap:18px;margin-top:18px}.stats{grid-template-columns:repeat(3,1fr)}.card,article{background:white;border:1px solid #dce4e0;border-radius:13px;padding:23px;min-width:0}.stats b{display:block;font:600 29px/1.6 Georgia;color:#156b62}.accent{background:#116d61;color:white;border-color:#116d61}.accent:hover{background:#0b5149;color:white}.link,a{border:0;background:none;color:#106e65;padding:0;text-decoration:underline;text-underline-offset:4px}.warn{background:#fff4d9;color:#805811;padding:11px 16px;border-radius:7px;margin-top:16px}.empty{text-align:center;display:grid;align-content:center;min-height:285px;background:repeating-linear-gradient(#fff,#fff 55px,#e8eeeb 56px);border-block:1px solid #e5ece8;margin:16px 0}.empty i{font:italic 32px Georgia;color:#67918a}.item{padding:15px 0;border-top:1px solid #e5ebe8}.item:first-child{border:0}.item p{margin:3px 0}section[hidden],[hidden]{display:none!important}svg{width:100%;display:block}svg text{font:14px sans-serif;fill:#547074}.paper{display:grid;grid-template-columns:185px minmax(0,1fr);gap:20px;align-items:start}.paper aside{position:sticky;top:18px}.paper aside button{display:block;text-align:left;border:0;background:none;padding:7px;color:#116d61}article{max-width:850px;padding:clamp(20px,5vw,56px);line-height:1.95}article h2{margin-top:28px;border-top:1px solid #d9e2df;padding-top:17px;scroll-margin:18px}article h1{font-family:Georgia,"SimSun",serif}.eq{font:italic 18px/1.65 Georgia,serif;text-align:center;background:#edf5f2;padding:15px;border-radius:8px;margin:15px 0;overflow-wrap:anywhere}li{margin:7px 0}details{border-top:1px solid #dce4e0;padding:16px 0}summary{cursor:pointer;font-weight:bold}.ref{font-size:14px;overflow-wrap:anywhere}.ref li:target{background:#fff4d9}footer{border-top:1px solid #dce4e0;margin-top:30px;padding-top:15px}article p{margin-bottom:15px}button:focus-visible{outline:3px solid #e29b3e}
+@media(max-width:730px){nav,main,.top{padding-inline:15px}.grid,.paper{grid-template-columns:1fr}.stats{gap:6px}.card{padding:14px}.stats .card{padding:10px;font-size:12px}.stats b{font-size:21px}.paper aside{position:static}.paper aside button{display:inline-block}.logo{font-size:15px}.logo i{margin-right:6px}.pill{font-size:11px}.stats small{font-size:11px}nav{gap:18px}.empty{min-height:220px}}
+@media print{header,aside,footer,.noPrint,section:not(#paper){display:none!important}#paper,.paper,article,main{display:block!important;border:none;padding:0}body{background:white;color:black}h2{break-after:avoid}.eq{break-inside:avoid}}
+</style>
+<header><div class="top"><div class="logo"><i>QQQ</i> 价格路径研究</div><span class="pill">V2 原型　/　未连接模型</span></div><nav aria-label="主导航"><button data-page="home">预测工作台</button><button data-page="score">验证报告</button><button data-page="run">训练流程</button><button data-page="archive">预测存档</button><button data-page="paper">方法论文</button></nav></header>
+<main>
+<section id="home">
+<div class="eyebrow">01　/　FORECAST</div><div class="row"><h1>下一周的价格范围</h1><button class="accent" id="toggle">查看图表示例</button></div>
+<p class="muted">每个交易日收盘后更新剩余时段。整周与周中预测分开评价。</p>
+<div id="demoFlag" class="warn" hidden>示意数据 · 手绘分位线，起点指数为 100。所有数字仅演示界面，不代表 QQQ 行情、预测或回测。</div>
+<div class="stats" id="metrics" aria-live="polite"></div>
+<div class="grid"><div class="card"><div class="row"><h2>15 分钟价格扇面</h2><select id="band" aria-label="展示区间" disabled><option>80% 与 50%</option><option>仅 80%</option><option>仅 50%</option></select></div>
+<div id="blank" class="empty"><i>—</i><h2>尚未训练</h2><p class="muted">模型包、数据快照和校准记录就绪后显示预测。</p></div>
+<div id="chart" hidden>
+<svg viewBox="0 0 690 324" role="img" aria-label="手绘示意扇面，起点100，中位线终点101，外层区间95至105"><path stroke="#dce6e3" d="M52 32H650 M52 97H650 M52 162H650 M52 227H650 M52 292H650"/><g text-anchor="end"><text x="44" y="37">105</text><text x="44" y="167">100</text><text x="44" y="297">95</text></g>
+<path id="outer" fill="#d9e9f6" d="M52 162 L90 132 125 116 170 112 195 95 230 99 290 81 315 76 355 80 410 65 430 58 480 67 530 48 550 40 610 46 650 32 L650 292 610 281 550 276 530 267 480 272 430 252 410 253 355 244 315 234 290 238 230 229 195 215 170 212 125 205 90 187 Z"/>
+<path id="inner" fill="#8ccbc1" d="M52 162 L90 150 125 131 170 139 195 118 230 129 290 120 315 109 355 117 410 105 430 97 480 108 530 87 550 84 610 92 650 84 L650 214 610 208 550 201 530 207 480 214 430 199 410 206 355 204 315 190 290 198 230 197 195 182 170 188 125 181 90 178 Z"/>
+<path d="M52 162H650" stroke="#657c85" stroke-dasharray="4 5"/><path fill="none" stroke="#10675e" stroke-width="3" d="M52 162 L90 165 125 154 170 160 195 146 230 159 290 154 315 145 355 157 410 148 430 138 480 151 530 136 550 131 610 146 650 136"/>
+<g text-anchor="middle"><text x="112" y="316">周一</text><text x="231" y="316">周二</text><text x="351" y="316">周三</text><text x="471" y="316">周四</text><text x="590" y="316">周五</text></g></svg>
+<small id="legend"></small></div>
+<div class="row"><small>逐点覆盖不等于整周路径都在区间内。</small><button class="link" data-go="paths">区间怎么算？</button></div></div>
+<div class="card"><h2>发布检查</h2><div class="item"><b>数据快照</b><p class="muted">未连接 · 无收盘时间</p></div><div class="item"><b>模型与校准</b><p class="muted">无 v2 版本 · 暂不可发布</p></div><div class="item"><b>保留集</b><p class="muted">自 2024 年起锁定</p></div><button data-go="intro">阅读方法论文 ↗</button></div></div>
+</section>
+<section id="score" hidden><div class="eyebrow">02　/　VALIDATION</div><h1>模型是否优于简单基准？</h1><p>暂无 v2 评估。旧模型结果不进入新排行榜。</p>
+<div class="grid"><div class="card"><div class="row"><h2>模型比较</h2><select id="scope" aria-label="验证口径"><option>整周锚点</option><option>周中剩余时段</option><option>压力时期</option></select></div><p class="muted" id="scopeText"></p>
+<div class="item row"><b>B0　长期历史分布</b>参照 · 未计算</div><div class="item row"><b>B1　HAR 波动基准</b>未评估</div><div class="item row"><b>M1　残差网络</b>未评估</div><div class="item row"><b>M2　日内曲线增强</b>备选</div><button class="link" data-go="eval">为什么用 CRPS 排名？</button></div>
+<div class="card"><h2>偏差分　—</h2><p>70 分是研究目标。没有可比样本时不显示分值。</p><p class="muted">等待周数、分母稳定性、置信区间和尾部损失。</p><button data-go="eval">查看 70 分检验</button></div></div>
+<div class="card" style="margin-top:18px"><h2>还需要检查什么？</h2><details><summary>逐点覆盖与整周覆盖</summary>前者逐个检查时间点。后者要求同一周的所有点都在专门校准的同步包络内。</details><details><summary>路径形状与极端下跌</summary>比较周高低、振幅、触及概率和跌超 3% 的 Brier 损失。分组同时显示周数，稀疏组不作保证。</details><details><summary>校准贡献</summary>并列原始输出、统一尺度校准和最终在线输出，识别改进来自哪一步。</details></div></section>
+<section id="run" hidden><div class="eyebrow">03　/　PIPELINE</div><h1>训练与发布流程</h1><p>展开各阶段查看输入和验收条件。此原型不提交任务。</p><div class="card">
+<details open><summary>01　冻结数据快照 · 待准备</summary><p>核对已发布的日线、5 分钟线、休市和已知事件。缺少最后一根时停止。</p><button class="link" data-go="data">时间边界</button></details>
+<details><summary>02　按目标周切分 · 待准备</summary><p>按周扩窗。隔离跨界标签，标准化只拟合训练折。</p><button class="link" data-go="data">切分方法</button></details>
+<details><summary>03　拟合 HAR 与残差网络 · 未训练</summary><p>先得到时间外基准，再学习剩余方差误差。周内冻结权重。</p><button class="link" data-go="fit">损失函数</button></details>
+<details><summary>04　生成与校准路径 · 待准备</summary><p>先验证残差可用时间，再抽取连续日块。预测与复盘分开写入。</p><button class="link" data-go="paths">模拟方法</button></details>
+<details><summary>05　影子评估与切换 · 未批准</summary><p>同一周比较新方法与简单基准，发布前核对版本及失败记录。</p><button class="link" data-go="eval">采用标准</button></details></div></section>
+<section id="archive" hidden><div class="eyebrow">04　/　ARCHIVE</div><h1>预测与复盘</h1><div class="card"><div class="row"><h2>记录来源</h2><select id="source" aria-label="存档类别"><option>实盘预测</option><option>历史回填</option><option>开发实验</option></select></div><div class="empty"><h2 id="sourceTitle"></h2><p id="sourceNote"></p><small>原型未读取硬盘。此状态不表示原记录已删除。</small></div><button class="link" data-go="limits">存档与复现规则</button></div></section>
+<section id="paper" hidden><div class="paper"><aside><b>方法论文</b><button data-go="intro">摘要与问题</button><button data-go="data">1　数据与标签</button><button data-go="fit">2　方差训练</button><button data-go="paths">3　路径与校准</button><button data-go="eval">4　评价与检验</button><button data-go="limits">5　限制与复现</button><button data-go="refs">参考文献</button><button id="print">打印 / 保存 PDF</button></aside>
+<article id="intro"><div class="eyebrow">METHODS　/　研究设计稿　·　2026.12.12</div><h1>基于多尺度方差与历史路径重采样的 QQQ 周内概率预测</h1>
+<p class="muted">项目方法论文 · v2 提案 · 未经同行评议 · 尚无实验结果</p>
+<p><b>摘要　</b>本研究拟检验一个问题：只让神经网络修正简单波动模型的误差，能否改善未来一周的价格分布预测？我们将隔夜与盘中变化分开测量，以 HAR 估计基础方差，再用小型网络估计乘法修正量。从共同路径提取上涨、下跌和触及概率，避免多个输出互相矛盾。主检验按整周配对比较预测分布。若残差修正没有稳定增益，保留简单基准。</p>
+<h2 id="data">1　研究单位与时间边界</h2><p>上一交易周最后一次收盘预测下一整周。周中从当前收盘预测至本周结束。令 h 表示剩余交易日数。短周也有整周预测，不能简单按 h = 5 筛选。每个常规交易日有 26 个 15 分钟收盘点，提前收盘按真实日历缩短。</p>
+<p>对第 d 天，令 g 为前收盘至当日开盘的对数收益，r 为不含隔夜跳空的相邻五分钟对数收益。目标为</p><div class="eq">V = Σ<sub>d</sub> (g<sub>d</sub>² + Σ<sub>j</sub> r<sub>d,j</sub>²)</div>
+<p>例如隔夜涨约 1%、盘中两段对数收益为 +2% 与 −2%，该例方差近似 0.0009，波动约 3%。盘中涨跌抵消了终点变化，风险仍然存在。宏观数据按实际发布日期入库，已知的未来事件只有日程，没有公布值。按目标周向前扩窗，每次只使用已完整揭晓的标签。</p>
+<h2 id="fit">2　估计条件方差</h2><p>HAR 用不同时间尺度描述波动持续性 [1]。本提案以过去 1、5、22 个交易日的已实现方差以及期限和日历信息拟合日均对数方差，再用训练期残差校正还原偏差。将估计的总方差记为 H。神经网络只学习修正量 gθ，初始化为零修正。</p>
+<div class="eq">V̂ = H · exp(g<sub>θ</sub>(x))<br>QLIKE = V / V̂ − log(V / V̂) − 1</div>
+<p>当 gθ 为 0 时结果等于基准。正值放大方差，负值缩小方差。每个样本的 H 必须来自仅用更早数据的预测。同一目标周内各行权重总和为一，避免五天周比短周在损失中占更大权重。首个扩展实验只增加日内曲线主成分，检验走势顺序是否提供增量信息 [6]。</p>
+<h2 id="paths">3　由一个分布回答多个问题</h2><p>按过滤历史模拟的思路 [2]，将历史每日收益按当时尺度标准化，保留隔夜跳空和盘中顺序，再从过去连续日块抽取情景。按抽样池的预期平方和缩放至目标方差，允许每条路径的实际波动不同。先生成 5 分钟路径，再取 15 分钟端点。正常日、提前收盘与重大事件的可用样本数分别记录。</p>
+<div class="eq">P̂(跌超 3%) = 路径终点低于 0.97 S₀ 的条数 / 总路径数</div>
+<p>每个时间点的第 10 与第 90 百分位围成中心 80% 区间。若要声明整条路径都在带内，另用已结束各周的最大标准化偏离校准同步包络。只用历史样本外误差，按剩余交易日分组，每个结果更新一次。自适应校准 [3] 不保证每个市场状态都有相同覆盖率。</p>
+<p>最高价和最低价必须来自同一路径。5 分钟端点之间可能越界，隔夜也可能直接跳过阈值。没有区间内极值修正时只报告网格触及率。连续布朗桥属于候选近似，跳跃行情下需要单独验证。</p>
+<h2 id="eval">4　评分及可证伪的假设</h2><p>CRPS 衡量预测分布与实际结果的距离，越低越好 [4]。X 与 X′ 是同一预测分布的独立抽样，y 是真实累计对数收益。</p>
+<div class="eq">CRPS = E|X − y| − ½ E|X − X′|</div>
+<p>先平均同一周各时点，再对周等权。统一采用 21 个分位点积分，另以有限样本公平评分检查离散误差 [5]。逐点分数无法识别全部时间依赖，另报周高低、振幅、触及概率损失和整周包络覆盖。多维 Fourier 评分 [7] 仅列为待验证的路径诊断。</p>
+<div class="eq">偏差分 = 100 × Σ(B₀ − M) / Σ(B₀ − O)</div>
+<p>B₀ 是长期历史基准的周误差，M 是候选误差，O 是事后已知目标周方差的固定参照误差。O 不参与训练。若三者分别为 10、6.5、5，示例得 70 分。该分数衡量相对改进，不能读作预测正确率，也可能超过 100。</p>
+<p>分母不稳定时隐藏分数并显示原始差。若分母稳定为正，检验每周 (B₀−M)−0.7(B₀−O) 的总体均值是否大于零。对连续目标周配对分块重采样，报告区间与块长敏感性。是否采用模型另与 HAR 比较，必须同时考察压力期、尾部损失与失败率。</p>
+<h2 id="limits">5　局限、复现与结果状态</h2><p>分钟数据可用期较短，市场结构变化会削弱历史重采样。先冻结指标、候选和停止规则，再由唯一候选进入锁定评估。每个预测记录版本、截止时间、数据摘要与随机种子，保留错过发布的记录。回填单独展示，实盘原件只读。实时基准设计参考 CREF [8]。</p>
+<p><b>研究状态　</b>尚未拟合或测试 v2。论文中的层宽、分组、参数和目标均为设计选择。引用研究的样本、期限或资产可能不同，不能推出对 QQQ 的改进幅度。</p>
+<h2 id="refs">参考文献</h2><ol class="ref">
+<li>Corsi (2009). <a href="https://academic.oup.com/jfec/article-abstract/7/2/174/856522">A Simple Approximate Long-Memory Model of Realized Volatility</a>. Journal of Financial Econometrics.</li>
+<li>Barone-Adesi, Giannopoulos & Vosper (1999). <a href="https://onlinelibrary.wiley.com/doi/10.1002/%28SICI%291096-9934%28199908%2919%3A5%3C583%3A%3AAID-FUT5%3E3.0.CO%3B2-S">VaR without correlations for portfolios of derivative securities</a>. Journal of Futures Markets.</li>
+<li>Gibbs & Candès (2021). <a href="https://proceedings.neurips.cc/paper/2021/hash/0d441de75945e5acbc865406fc9a2559-Abstract.html">Adaptive Conformal Inference Under Distribution Shift</a>. NeurIPS.</li>
+<li>Gneiting & Raftery (2007). <a href="https://doi.org/10.1198/016214506000001437">Strictly Proper Scoring Rules, Prediction, and Estimation</a>. JASA.</li>
+<li>Ferro (2014). <a href="https://doi.org/10.1002/qj.2270">Fair scores for ensemble forecasts</a>. QJRMS.</li>
+<li><a href="https://arxiv.org/abs/2611.38974">Conditional Extreme Market Risk Forecasting from Intraday Return Curves</a>. 2026 预印本。</li>
+<li>Kunkel, Trabs & Gneiting. <a href="https://arxiv.org/abs/2612.00385">Minimax theory for distributional regression under a general class of multivariate scoring rules</a>. 2026 预印本。</li>
+<li>Amazon 等 (2026). <a href="https://www.amazon.science/amazon.science/publications/cref-forecasting-benchmarks-for-age-of-agents">CREF: Forecasting benchmarks for the age of agents</a>. NeurIPS.</li></ol>
+</article></div></section>
+<footer>QQQ　/　方法评审原型　·　只读演示　·　未加载行情、权重或实盘记录</footer></main>
+<script>
+const el=id=>document.getElementById(id),all=s=>document.querySelectorAll(s);
+function show(id,anchor){all('section').forEach(s=>s.hidden=s.id!==id);all('nav button').forEach(b=>{b.classList.toggle('on',b.dataset.page===id);b.setAttribute('aria-pressed',String(b.dataset.page===id))});if(anchor)el(anchor).scrollIntoView();else window.scrollTo(0,0)}
+all('[data-page]').forEach(b=>b.onclick=()=>show(b.dataset.page));all('[data-go]').forEach(b=>b.onclick=()=>show('paper',b.dataset.go));
+let demo=false;
+function paint(){el('toggle').textContent=demo?'退出示例':'查看图表示例';el('demoFlag').hidden=el('chart').hidden=!demo;el('blank').hidden=demo;el('band').disabled=!demo;el('metrics').innerHTML=['期末上涨概率','期末跌超 3%','期末中位指数'].map((s,i)=>'<div class="card">'+s+'<b>'+(demo?['56%','9%','101'][i]:'—')+'</b><small>'+(demo?'示意值':'待生成')+'</small></div>').join('')}
+el('toggle').onclick=()=>{demo=!demo;paint()};
+el('band').onchange=()=>{let i=el('band').selectedIndex;el('outer').style.display=i===2?'none':'';el('inner').style.display=i===1?'none':'';el('legend').textContent=['浅蓝 80%　青绿 50%　深线 中位数','浅蓝 80%　深线 中位数','青绿 50%　深线 中位数'][i]};
+el('scope').onchange=()=>el('scopeText').textContent=['按目标周等权，包含节假日短周。','按剩余交易日 h 分组，只评价尚未发生的部分。','按预测时已知的压力状态分组，另报组内周数。'][el('scope').selectedIndex];
+el('source').onchange=()=>{el('sourceTitle').textContent=el('source').value+' · 未连接';el('sourceNote').textContent=['原预测只读，复盘单独追加。','仅供研究，不计入实盘成绩。','按版本和数据快照隔离，保留失败记录。'][el('source').selectedIndex]};
+el('print').onclick=()=>window.print();all('article a').forEach(a=>{a.target='_blank';a.rel='noopener noreferrer'});paint();el('band').onchange();el('scope').onchange();el('source').onchange();show('home')
+</script></html>
