@@ -109,8 +109,8 @@ def forecast():
     ]:
         col.metric(label, f"{pred[key]:.1%}" if pred else "—")
     if pred:
-        st.caption(
-            "上涨概率来自路径抽样。2023 年 B1 和 M1 在全部 52 周都判涨，不能据此判断下跌风险。"
+        st.warning(
+            "方向信号停用。上涨占比仅描述历史模拟路径，不能作为涨跌判断。详情见「修复对照」。"
         )
     chart, side = st.columns([2.3, 1])
     with chart:
@@ -182,6 +182,54 @@ def forecast():
                     st.caption(f"已揭晓 {tail['n']} 周 · 超额 {tail['excess']} 周")
                     st.json(tail, expanded=False)
                 st.json(pred["meta"], expanded=False)
+
+
+def audit_view():
+    title("MODEL AUDIT", "修复对照")
+    st.caption("v2.3 固定开发期回放 · 2021–2023 · 2024 年起封存 · 非实时信号")
+    path = ROOT / "reports" / "v23-metrics.json"
+    if not path.exists():
+        st.info("尚无修复对照报告。")
+        return
+    data = service.read(path)
+    period = st.radio("目标年份", ["三年合计", *data["years"]], horizontal=True)
+    result = data["combined"] if period == "三年合计" else data["years"][period]
+    d = result["direction"]
+    a, b, c = st.columns(3)
+    a.metric("有效方向周", result["direction_weeks"])
+    b.metric("下跌召回率", f"{d['down_recall']:.2%}")
+    c.metric("平衡准确率", f"{d['balanced_accuracy']:.2%}")
+    st.warning("方向与神经网络增益均未通过三年检验，保留研究用途。")
+    st.write(
+        f"未出方向的预热周数 {result['warmup_weeks']}。相对历史频率偏弱 {result['relative_weak_weeks']} 周。"
+    )
+    st.caption(
+        f"方向 Brier 越低越好。候选 {d['brier']:.5f}，历史频率 {result['frequency_brier']:.5f}，原模型 {result['original']['brier']:.5f}。"
+    )
+    z = result["means"]
+    st.subheader("同等校正下的路径对照")
+    st.dataframe(
+        [
+            {
+                "模型": label,
+                "CRPS": z[k],
+                "QLIKE": z[k + "_qlike"],
+                "80% 逐点覆盖": f"{z[k + '_cover']:.2%}",
+                "80% 期末覆盖": f"{z[k + '_end']:.2%}",
+            }
+            for k, label in [("raw", "原始 HAR"), ("har", "校正 HAR"), ("mix", "校正 HAR + M1")]
+        ],
+        hide_index=True,
+    )
+    lo, hi = result["network_gain"]["ci95"]
+    st.caption(f"校正 HAR 减组合的 CRPS 差值，95% 区间 [{lo:.8f}, {hi:.8f}]。区间跨零时证据不足。")
+    stats = result["tail"]
+    st.write(
+        f"共 {result['weeks']} 周，跌超 3% 有 {stats['crashes']} 周，极值估计可用 {stats['pot_weeks']} 周。"
+    )
+    st.caption("历史频率仅作对照，不替代缺失的极值估计。")
+    with st.expander("查看统计明细"):
+        st.json(result)
 
 
 def report():
@@ -323,6 +371,7 @@ def workbench():
     pages = {
         "预测工作台": forecast,
         "验证报告": report,
+        "修复对照": audit_view,
         "训练流程": training,
         "预测存档": archive,
         "方法论文": paper,

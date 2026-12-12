@@ -47,6 +47,14 @@ def kaggle_pair(day: str, first: str = typer.Option(None)):
     typer.echo(str(execute(prepare, day, first)))
 
 
+@app.command("audit-23")
+def audit_23():
+    """复核 2021 至 2023 年方向、校准、尾部和网络净贡献。"""
+    from qqqnn.audit23 import audit
+
+    typer.echo(json.dumps(execute(audit), ensure_ascii=False, indent=2, allow_nan=False))
+
+
 @app.command("compare-2023")
 def compare_2023():
     """只读开发期归档，逐周比较在线修正与原始模型。"""

@@ -114,14 +114,11 @@ def direction(p, y):
     )
 
 
-def compare():
+def paired_weeks():
     cfg = s.config()
     s.guard("2023-12-29", cfg)
     root = s.results() / "v2"
     version, conf, cal = s._version(), s.digest(cfg), s._calendar_hash()
-    online = Online()
-    rows = []
-    paired = []
     for folder in sorted((root / "shadow").glob("*")):
         day = folder.name
         if not folder.is_dir() or day < "2019-04-18" or day > "2023-12-22":
@@ -132,7 +129,6 @@ def compare():
         s.guard(end, cfg)
         if d.to_period("W-FRI") == future[0].to_period("W-FRI"):
             continue
-        online.advance(d)
         b, m = [s.read(folder / (v + ".json")) for v in ("B1", "M1")]
         for v, p in [("B1", b), ("M1", m)]:
             meta = p["meta"]
@@ -153,7 +149,6 @@ def compare():
                 raise ValueError("预测版本或日期不匹配")
         if b["times"] != m["times"] or b["snapshot_hash"] != m["snapshot_hash"]:
             raise ValueError("不配对的模型包")
-        x, prob, freq, pool, adjusted = online.predict(b["variance"], m["variance"])
         t, u = [s.read(root / "truth" / day / (v + ".json")) for v in ("B1", "M1")]
         if (
             t["forecast_id"] != b["forecast_id"]
@@ -175,6 +170,20 @@ def compare():
             or pd.Timestamp(t["available_at"]) != end + pd.Timedelta(hours=16, minutes=15)
         ):
             raise ValueError("真值错位")
+        yield d, end, b, m, t
+
+
+def compare():
+    cfg = s.config()
+    root = s.results() / "v2"
+    version, conf = s._version(), s.digest(cfg)
+    online = Online()
+    rows = []
+    paired = []
+    for d, end, b, m, t in paired_weeks():
+        day = str(d.date())
+        online.advance(d)
+        x, prob, freq, pool, adjusted = online.predict(b["variance"], m["variance"])
         ret = t["log_returns"][-1]
         rv = t["realized_variance"]
         if end.year == 2023:
