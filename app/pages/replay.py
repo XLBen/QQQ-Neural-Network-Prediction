@@ -57,7 +57,7 @@ fig.add_trace(go.Scatter(x=x_next, y=win["target_price"], mode="markers", name="
 fig.add_trace(go.Scatter(x=x_next, y=win["actual_close"], mode="markers", name="实际收盘（绿 = 方向对，红 = 错）",
                          marker=dict(size=8, color=["#2CA02C" if h else "#E8574C" for h in win["hit"]])))
 fig.update_layout(title=f"截至 {pick} 的最近 52 周", height=460, hovermode="x unified",
-                  legend=dict(orientation="h", y=-0.15), yaxis_title="QQQ 价格")
+                  legend=dict(orientation="h", y=-0.15), yaxis_title=f"{cfg['target']['symbol']} 价格")
 st.plotly_chart(fig, use_container_width=True)
 
 k = st.columns(4)

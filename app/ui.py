@@ -58,6 +58,11 @@ def init() -> None:
         st.caption("研究和学习用途，不构成投资建议。")
 
 
+def symbol() -> str:
+    """目标资产代码（configs/base.yaml 的 target.symbol）。"""
+    return load_config()["target"]["symbol"]
+
+
 def setup(title: str, subtitle: str | None = None) -> dict:
     st.title(title)
     if subtitle:
@@ -205,20 +210,30 @@ SCENARIO = {"up": ("44,160,44", "偏涨"), "down": ("214,39,40", "偏跌")}
 
 
 EARLIER_RGB = "255,190,60"
+BACKFILL_RGB = "170,150,255"  # 事后补算的预测：淡紫虚线，和当时做的预测（黄线）区分
 
 
 def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "", scenario: dict | None = None,
                detail: bool = False, earlier: list[tuple[str, dict]] | None = None,
-               typical: list[float] | None = None, start_label: str = "预测起点") -> go.Figure:
+               typical: list[float] | None = None, start_label: str = "预测起点",
+               week_times: list[str] | None = None,
+               backfill: list[tuple[str, dict]] | None = None) -> go.Figure:
     """虚化扇面 + 情景收束主线 + 实际 5 分钟走势。横轴压缩掉夜间，按 K 线序号排列。
 
     detail=False 只画最重要的：80% 区间、预测走向、实际走势；detail=True 再加 50% 区间、模拟路径、另一种可能等。
     earlier：同一目标日更早的预测（标签, fan），画成淡线；横轴从最早的那份预测开始，能看到整周。
     typical：一条典型走法（示意）。
+    week_times：整周的 K 线时间（live.week_view）；给了就从周一画起，已过去的日子显示实际走势。
+    backfill：事后补算的预测（不是当时做的），画成虚线并在图例里标明。
     """
+    backfill = [(k, f) for k, f in (backfill or []) if f.get("times")]
     earlier = [(k, f) for k, f in (earlier or []) if f.get("times")]
     all_times = pd.to_datetime(earlier[0][1]["times"]) if earlier else pd.to_datetime(fan["times"])
     all_times = all_times.union(pd.to_datetime(fan["times"]))
+    for _, f in backfill:
+        all_times = all_times.union(pd.to_datetime(f["times"]))
+    if week_times:
+        all_times = all_times.union(pd.to_datetime(week_times))
     pos = {t: i for i, t in enumerate(all_times)}
     all_hover = [t.strftime("%m-%d %H:%M") for t in all_times]
     times = pd.to_datetime(fan["times"])
@@ -266,6 +281,16 @@ def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "", scenario: 
                                            width=1.5),
                                  text=[all_hover[i] for i in ex],
                                  hovertemplate="%{text}<br>" + label + " %{y:.2f}<extra></extra>"))
+    for k, (label, f) in enumerate(backfill):
+        sc = f.get("scenarios")
+        if not sc:
+            continue
+        ex = [pos[t] for t in pd.to_datetime(f["times"])]
+        fig.add_trace(go.Scatter(x=ex, y=sc[sc["main"]]["median"], mode="lines", name=f"{label}（事后补算）",
+                                 line=dict(color=f"rgba({BACKFILL_RGB},{0.35 + 0.5 * (k + 1) / len(backfill):.2f})",
+                                           width=1.5, dash="dash"),
+                                 text=[all_hover[i] for i in ex],
+                                 hovertemplate="%{text}<br>" + label + "（补算） %{y:.2f}<extra></extra>"))
     if typical is not None:
         tx = x[len(x) - len(typical):]
         fig.add_trace(go.Scatter(x=tx, y=typical, mode="lines", name="一种可能的走法（示意，不是预测）",
@@ -296,7 +321,7 @@ def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "", scenario: 
                           annotation_text="CPI 08:30", annotation_position="top right")
     # 纵轴聚焦在 80% 区间（和实际走势）附近，个别极端样本路径允许出界
     lows, highs = [min(q["0.10"]), fan["S0"]], [max(q["0.90"]), fan["S0"]]
-    for _, f in earlier:
+    for _, f in earlier + backfill:
         lows.append(min(f["quantiles"]["0.10"]))
         highs.append(max(f["quantiles"]["0.90"]))
     if bars is not None:
@@ -309,7 +334,7 @@ def fan_figure(fan: dict, bars: pd.DataFrame | None, title: str = "", scenario: 
     fig.update_yaxes(range=[lo - pad, hi + pad])
     fig.update_xaxes(tickvals=day_starts,
                      ticktext=[f"{WEEKDAY[times[i].weekday()]} {times[i]:%m/%d}" for i in day_starts])
-    fig.update_layout(title=title, height=520, hovermode="x unified", yaxis_title="QQQ 价格",
+    fig.update_layout(title=title, height=520, hovermode="x unified", yaxis_title=f"{symbol()} 价格",
                       margin=dict(l=10, r=10, t=60, b=60), legend=dict(orientation="h", y=-0.1, x=0.5, xanchor="center"))
     return fig
 

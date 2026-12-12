@@ -17,7 +17,7 @@ T = pipeline.model_card_tables(cfg, card)
 inp, groups, neurons = T["inputs"], T["groups"], T["neurons"]
 heads = card["heads"]
 sizes, active = card["hidden_sizes"], card["active"]
-CLOSED = 0.15  # 闸门低于这个值，视为「基本关掉」
+CLOSED = cfg["ui"]["gate_closed"]  # 闸门低于这个值，视为「基本关掉」
 n_closed = int((inp["闸门"] < CLOSED).sum()) if inp["闸门"].notna().all() else 0
 har = card.get("har")
 

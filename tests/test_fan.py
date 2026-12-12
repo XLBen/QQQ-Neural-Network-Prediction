@@ -4,7 +4,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from qqqnn.config import load_config
 from qqqnn.fan import aci, simulate
+
+FAN = load_config()["fan"]
 
 
 def test_week_grid_handles_holidays_and_early_close():
@@ -32,7 +35,7 @@ def test_aci_widens_after_misses():
     M = simulate.mixing_draws(0.3, 20000)
     rec = pd.DataFrame({"p_up": 0.5, "vol": 0.01, "actual": 0.2},
                        index=pd.date_range("2020-01-03", periods=30, freq="W-FRI"))
-    h = aci.run_aci(rec, 0.8, 0.02, M)
+    h = aci.run_aci(rec, 0.8, 0.02, M, tuple(FAN["aci_alpha_bounds"]))
     assert h.attrs["next_alpha"] < 0.2
     assert aci.kappa_from_alpha(h.attrs["next_alpha"], 0.8, M) > 1.0
 
@@ -57,27 +60,27 @@ def _paths(p_up: float, n: int = 4000) -> tuple[np.ndarray, float]:
 @pytest.mark.parametrize("p_up", [0.3, 0.52, 0.7])
 def test_scenarios_split_paths_by_direction(p_up):
     paths, S0 = _paths(p_up)
-    sc = simulate.scenarios(paths, S0)
+    sc = simulate.scenarios(paths, S0, FAN["weak_strength"])
     assert sc["up"]["prob"] + sc["down"]["prob"] == pytest.approx(1.0)
     assert abs(sc["up"]["prob"] - p_up) < 0.03
     assert sc["up"]["final_median"] > S0 > sc["down"]["final_median"]
     assert sc["main"] == ("up" if p_up >= 0.5 else "down")
     m = sc[sc["main"]]
     assert m["final_q25"] <= m["final_median"] <= m["final_q75"]
-    assert sc["weak"] == (abs(sc["up"]["prob"] - 0.5) < simulate.WEAK_STRENGTH)
+    assert sc["weak"] == (abs(sc["up"]["prob"] - 0.5) < FAN["weak_strength"])
 
 
 def test_video_renders_frames(tmp_path):
     """训练回放视频：用合成快照渲染几帧，检查分辨率与帧数（没有 ffmpeg 时跳过）。"""
     import json
-    import shutil
     import subprocess
-    from pathlib import Path
 
     from qqqnn.pipeline import save_snapshots
     from qqqnn.viz import video
 
-    if shutil.which("ffmpeg") is None and not __import__("pathlib").Path("/opt/homebrew/bin/ffmpeg").exists():
+    try:
+        video.ffmpeg_path()
+    except RuntimeError:
         pytest.skip("没有 ffmpeg")
     rng = np.random.default_rng(0)
     weeks = pd.date_range("2013-01-04", periods=4, freq="W-FRI")
@@ -91,9 +94,7 @@ def test_video_renders_frames(tmp_path):
                   "main": "up", "main_prob": 0.55, "actual_close": S0 + 0.5, "actual_ret": 0.005, "hit": True,
                   "in_band": True}, index=weeks).to_parquet(tmp_path / "weekly_track.parquet")
     out = video.render(tmp_path, tmp_path / "t.mp4", "9x16", frames_per_week=2, fps=10)
-    ffmpeg = Path(video.ffmpeg_path())
-    ffprobe = ffmpeg.with_name("ffprobe" + ffmpeg.suffix)
-    info = json.loads(subprocess.run([str(ffprobe), "-v", "error", "-show_entries",
+    info = json.loads(subprocess.run([video.ffprobe_path(), "-v", "error", "-show_entries",
                                       "stream=width,height,nb_frames", "-of", "json", str(out)],
                                      capture_output=True, text=True).stdout)["streams"][0]
     assert (info["width"], info["height"]) == (1080, 1920)

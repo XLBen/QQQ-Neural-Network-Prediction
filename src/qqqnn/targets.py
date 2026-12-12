@@ -5,6 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+PATH_DAYS = 5  # 逐日走向的天数：一周 5 个交易日
+PATH_COLS = [f"y_up_h{k}" for k in range(1, PATH_DAYS + 1)]
+
 
 def make_targets(close: pd.Series, anchors: pd.DatetimeIndex, crash_threshold: float) -> pd.DataFrame:
     """close 为复权收盘价（日度）。最后一个锚点没有下一周，因此不出现在结果里。
@@ -55,5 +58,13 @@ def make_targets_daily(close: pd.Series, anchors: pd.DatetimeIndex, ends: pd.Ser
                         "y_crash": (r < crash_threshold).astype(float), "h": h.astype(float),
                         "week_end": (h >= 1) & (b.to_period("W-FRI") != a.to_period("W-FRI"))}, index=a)
     out["week_end"] = out["week_end"].astype(float)
+    # 逐日走向：从锚点收盘到之后第 k 个交易日收盘是否上涨（k = 1..PATH_DAYS）。
+    # 只标注目标期以内的日子（k ≤ h），之外留空：标签窗口仍止于 next_anchor，purge/embargo 不变。
+    ia, ib = pos.searchsorted(a), pos.searchsorted(b)
+    cv = close.to_numpy()
+    for k in range(1, PATH_DAYS + 1):
+        j = np.minimum(ia + k, len(cv) - 1)
+        up = (cv[j] > cv[ia]).astype(float)
+        out[f"y_up_h{k}"] = np.where(ia + k <= ib, up, np.nan)
     out.index.name = "anchor"
     return out[out["y_vol"] > 0]

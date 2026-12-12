@@ -36,13 +36,14 @@ def step_shares(grid: pd.DatetimeIndex, slot_share: np.ndarray, s_on: float, fom
                 cpi_mult: float = 1.0) -> np.ndarray:
     """每一步占一周总方差的比例。"""
     fomc, cpi = calendar.fomc_days(), calendar.cpi_days()
-    slot = ((grid.hour * 60 + grid.minute) - 570) // 5
+    slot = calendar.slot_of(grid)
     v = (1 - s_on) * slot_share[np.clip(slot, 0, N_SLOTS - 1)]
     first = np.r_[True, grid.normalize()[1:] != grid.normalize()[:-1]]
     is_cpi = np.array([d in cpi for d in grid.normalize()])
     v = v + first * s_on * np.where(is_cpi, cpi_mult, 1.0)  # 每天第一根 K 线承担隔夜跳空；CPI 日放大
     is_fomc = np.array([d in fomc for d in grid.normalize()])
-    v = v * np.where(is_fomc & (slot >= 54) & (slot < 66), fomc_mult, 1.0)  # 14:00 至 15:00
+    lo, hi = calendar.FOMC_SLOTS
+    v = v * np.where(is_fomc & (slot >= lo) & (slot < hi), fomc_mult, 1.0)  # 决议公布后的时段
     return v / v.sum()
 
 
@@ -59,7 +60,7 @@ def drift(p_up: float, scale: float) -> float:
 def base_drift(grid: pd.DatetimeIndex, profile: dict) -> np.ndarray:
     """每一步的「历史平均收益」（已收缩），由 intraday.drift_profile 的各成分拼出来。"""
     fomc, cpi = calendar.fomc_days(), calendar.cpi_days()
-    slot = np.asarray(((grid.hour * 60 + grid.minute) - 570) // 5)
+    slot = calendar.slot_of(grid)
     days = grid.normalize()
     first = np.r_[True, days[1:] != days[:-1]]
     base = np.zeros(len(grid))
@@ -125,10 +126,7 @@ def fan_summary(grid: pd.DatetimeIndex, paths: np.ndarray, quantiles: list[float
     }
 
 
-WEAK_STRENGTH = 0.03  # |P(上涨) − 0.5| 小于此值时，主情景标为「弱」（接近五五开）
-
-
-def scenarios(paths: np.ndarray, S0: float) -> dict:
+def scenarios(paths: np.ndarray, S0: float, weak_strength: float) -> dict:
     """情景收束：按周五收盘高于/低于 S0 把路径分成「偏涨」「偏跌」两组。
 
     概率较高的一组是主情景，它的逐点中位数就是「明确走势」，组内 25–75% 是大致区间。
@@ -152,5 +150,5 @@ def scenarios(paths: np.ndarray, S0: float) -> dict:
     p_up = out["up"]["prob"]
     out["main"] = "up" if p_up >= 0.5 else "down"
     out["strength"] = abs(p_up - 0.5)
-    out["weak"] = out["strength"] < WEAK_STRENGTH
+    out["weak"] = out["strength"] < weak_strength
     return out

@@ -4,6 +4,38 @@ paths:
   data_raw: data/raw
   results: results
 
+# 预测的目标资产（主资产）。特征里依赖 MAIN 的序列就是它；多资产联合训练时 TARGET 换成各资产，MAIN 不变。
+target:
+  symbol: QQQ
+
+# 交易时段（美东时间）。日内 K 线、扇面时间轴、「已收盘」判断都从这里取。
+market:
+  tz: America/New_York
+  open: "09:30"
+  close: "16:00"
+  early_close: "13:00"          # 提前收盘日（configs/events/holidays.csv 里的 early_close）
+  data_ready: "16:15"           # 收盘后留 15 分钟让数据落地，之后才算「已收盘」
+  bar_minutes: 5
+  edge_minutes: 30              # 日内漂移分段：开盘后 / 收盘前各这么多分钟单独统计
+  fomc_window: ["14:00", "15:00"]   # FOMC 决议公布后的高波动时段
+  calendar_start: "2000-01-01"  # 规则交易日历的推算范围
+  calendar_end: "2030-12-31"
+
+random_seed: 0                  # 非训练用途的随机数（扇面模拟、逐周实验抽样）
+sample_max_missing: 0.3         # 特征缺失超过这个比例的样本行丢弃
+
+# 外部工具与字体（训练回放视频用）。按顺序找第一个存在的。
+tools:
+  ffmpeg: null                  # 指定 ffmpeg 可执行文件的完整路径；null = 先在 PATH 里找，再试下面的候选
+  ffmpeg_candidates: [/opt/homebrew/bin/ffmpeg, /usr/local/bin/ffmpeg]
+  cjk_fonts:                    # 视频里的中文字体（macOS / Windows / Linux）
+    - /System/Library/Fonts/Hiragino Sans GB.ttc
+    - /System/Library/Fonts/PingFang.ttc
+    - /System/Library/Fonts/STHeiti Medium.ttc
+    - C:/Windows/Fonts/msyh.ttc
+    - C:/Windows/Fonts/simhei.ttf
+    - /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+
 data:
   daily_start: "2005-01-01"
   # Yahoo 日线。lag_days：该序列相对美股收盘要额外滞后几个交易日才算「已知」
@@ -40,6 +72,14 @@ data:
     "GC=F": {}
     "DX-Y.NYB": {lag_days: 1}
     "JPY=X": {lag_days: 1}
+    # 候选特征组 fx_risk：风险汇率（外汇收盘晚于美股，滞后 1 个交易日）
+    "AUDJPY=X": {lag_days: 1}   # 澳元兑日元：经典的风险开关，套息交易平仓时和股市一起跌
+    "KRW=X": {lag_days: 1}      # 美元兑韩元：半导体周期与外资流向
+    "TWD=X": {lag_days: 1}      # 美元兑新台币：同上
+    # 候选特征组 crypto：7×24 交易，日线按 UTC 日切（美东 19/20 点），晚于美股收盘。
+    # lag_calendar_days：先按自然日后移再对齐到交易日，所以周一能看到周末的变动，但看不到当天的
+    "BTC-USD": {lag_calendar_days: 1}
+    "ETH-USD": {lag_calendar_days: 1}
   # FRED 公开 CSV。lag_days：观测日期之后多少个自然日才公布
   fred:
     DGS10: {lag_days: 1}        # 10 年期国债收益率，次日公布
@@ -47,20 +87,41 @@ data:
     ICSA: {lag_days: 5}         # 初请失业金，观测日为周六，下周四公布
     USEPUINDXD: {lag_days: 1}   # 经济政策不确定性指数（日度）
     NFCI: {lag_days: 5}         # 芝加哥联储金融条件指数，观测日为周五，下周三公布
-  intraday:
-    symbol: QQQ
+    # 候选特征组 liquidity：美联储净流动性 = 资产负债表 − 财政部 TGA 账户 − 隔夜逆回购
+    WALCL: {lag_days: 2}        # 美联储总资产（百万美元），周三时点，周四 16:30 公布（美股收盘后）→ 周五才算已知
+    WTREGEN: {lag_days: 2}      # 财政部一般账户 TGA（百万美元），同一份 H.4.1 周报
+    RRPONTSYD: {lag_days: 1}    # 隔夜逆回购（十亿美元），当天中午公布；保守起见滞后 1 天
+  # DefiLlama 公开接口（无需密钥）。lag_days 同 FRED：观测日 + lag_days = 视为已知的日期
+  # 注意：DefiLlama 会回补修订历史数据，不是严格的「当时版本」，对照实验结果要打折看
+  defillama:
+    STABLECOIN_MCAP:            # 稳定币总市值（美元），场外资金进出的代理；2017-11 起
+      url: https://stablecoins.llama.fi/stablecoincharts/all
+      lag_days: 2               # 日期是 UTC 0 点的快照，留 2 天余量
+  intraday:                     # 标的 = target.symbol
     interval: 5m
+    min_bars: 60                # 一天少于这么多根 K 线（约缺一个多小时）时，当天的日内已实现波动记为缺失
     period: 60d                 # yfinance 的 5 分钟数据最多约 60 天；每次拉取会与本地合并累积
   alpaca:                       # 5 分钟长历史；密钥在 .env
     base_url: https://data.alpaca.markets
     feed: sip                   # 全市场成交；免费账户只限制最近 15 分钟
     start: "2016-01-04"
+    delay_minutes: 20           # 结束时间取这么多分钟之前（免费账户不能请求最近 15 分钟的 SIP 数据）
 
 # 多资产联合训练：把这些 ETF 的周度样本加进训练集（特征中「目标资产自身」那几列按各资产计算，
 # 其余全市场特征共用；验证和测试只在 QQQ 上做）。enabled 由对照实验决定。
 multi_asset:
   enabled: true
   assets: [SPY, IWM, DIA, XLK, XLF, XLE, XLV, XLI, SMH, EFA, EEM]
+
+# 自动挖因子（features/mining.py，`uv run qqq mine`）：只用标签在 end 之前结束的整周筛选，
+# end 之后的确认期（2019–2023）与保留集都不参与；入选因子写入 configs/mined_features.yaml，组名 mined
+mining:
+  end: "2019-01-01"
+  fdr_q: 0.10            # Benjamini–Hochberg 错误发现率
+  min_same_sign: 0.70    # 逐年 IC 与整体同号的年份比例下限
+  min_coverage: 0.8      # 挖掘期整周里有取值的比例下限
+  max_corr: 0.7          # 与已启用特征、已选因子的最大绝对相关
+  top_k: 12
 
 sample_start: "2008-01-01"      # 样本起点（特征需要约 1 年的滚动窗口预热）
 
@@ -93,11 +154,30 @@ fan:
   fomc_multiplier_fallback: 3.0 # FOMC 日 14:00-15:00 波动倍数：默认用 5 分钟历史校准，样本不足时用此值
   cpi_multiplier_fallback: 1.5  # CPI 发布日开盘跳空倍数：默认用日线历史校准，样本不足时用此值
   cpi_lookback_years: 5         # CPI 影响随通胀环境变化大，只用最近 5 年（全历史 1.3 倍，2021 年后约 3 倍）
+  fomc_min_events: 16           # 用 5 分钟历史校准 FOMC 倍数至少需要的事件数
+  aci_alpha_bounds: [0.02, 0.6] # ACI 的 α 上下限（区间最宽 98%、最窄 40%）
+  weak_strength: 0.03           # |P(上涨) − 0.5| 小于此值时，主情景标为「弱」（接近五五开）
+
+# 有把握才出手（validation/scorecard.add_calls）：只用此前整周的 p_up 分布定阈值
+confidence:
+  hi_q: 0.75          # p_up 高于过去 75% 分位 → 有把握看涨
+  lo_q: 0.10          # p_up 低于过去 10% 分位且 < 0.5 → 有把握看跌
+  min_history: 52     # 至少积累 52 个整周的样本外预测后才开始出手
 
 strategy:
   cost_bps: 2                   # 每次调仓的单边成本（基点）
 
 # 并行计算：回测的各折、污染强度的各候选分给多个进程同时训练（结果与串行一致）
 compute:
-  workers: auto            # auto = CPU 核数 - 1；设为 1 即串行
+  workers: 6               # 原为 auto（核数-1=15）；15 个进程并行训练会把内存占满（2026-12-10 OOM）
   threads_per_worker: 1    # 网络很小，多线程反而更慢
+  threads_main: 4          # 主进程（每周正式训练、预测）的 PyTorch 线程数
+
+# 前端显示用的阈值
+# 复盘（review.py）：最近 drift_window 份整周预测的方向命中率低于同期上涨比例 → 漂移报警，
+# 下一次每日流程提前用固定超参数重训（铁律 6 允许）；换结构只能人工跑 tune-dir
+review:
+  drift_window: 8
+
+ui:
+  gate_closed: 0.15             # 「模型里有什么」页：闸门低于这个值的特征视为「基本关掉」

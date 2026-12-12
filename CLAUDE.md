@@ -10,7 +10,7 @@ v2.3 已完成 2021–2023 开发期对照。方向与神经网络增益均未�
 
 每个交易日收盘后，用历史数据训练的多任务神经网络预测 QQQ 到**本周最后一个交易日**（周五收盘后则是**下一整周**）的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据样本外偏差自我校准。模型每周重训一次，一周内每天用同一个模型。配套 Streamlit 前端：看训练过程、回测评分、每天的预测与实际走势的叠加。
 
-**当前阶段**：P0–P4 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、分组特征含量价、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件、输入闸门 + 隐藏层剪枝的神经网络 `mlp_gated`，波动率再与 HAR 平均成主模型 `mlp_har`、逐周训练实验与追踪、训练回放视频；P4.7 改为日度样本、每天预测、每周重训）。下一步是 P5（冠军/挑战者影子模式、漂移检测）。路线图见 `docs/METHODOLOGY.md` 末尾。
+**当前阶段**：P0–P4 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、分组特征含量价、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件、输入闸门 + 隐藏层剪枝的神经网络 `mlp_gated`，波动率再与 HAR 平均成主模型 `mlp_har`、逐周训练实验与追踪、训练回放视频；P4.7 改为日度样本、每天预测、每周重训；P4.8 自动挖因子 `qqq mine`、「有把握才出手」评分、逐日走向头 `n_path`、复盘与漂移报警 `review.py`、方向候选搜索 `qqq tune-dir`，冠军未过预先登记的规则，主模型方向部分未换）。下一步是 P5（冠军/挑战者影子模式）。路线图见 `docs/METHODOLOGY.md` 末尾。
 
 ## 铁律（违反即视为 bug）
 
@@ -36,7 +36,7 @@ src/qqqnn/
   config.py         读取配置和 .env，项目里唯一的配置入口
   data/             sources.py（数据源注册表）  store.py（parquet 缓存）  calendar.py（交易日历、周锚点、事件、NYSE 休市规则）
   features/         registry.py（@feature 注册表）  market.py（含量价）  macro.py（含日历）  build.py（周度对齐 → Dataset）
-                    labels.py（特征中文短名，前端表格与视频共用）
+                    labels.py（特征中文短名，前端表格与视频共用）  mining.py（自动挖因子 → configs/mined_features.yaml）
   targets.py        下周收益、涨跌、波动率、大跌标签
   validation/       splits.py（滚动前推 + purge/embargo + 保留集锁）  scorecard.py（评分卡 → experiments.csv）
   models/           base.py（接口与注册表）  baselines.py  gbm.py  nn.py（多任务 MLP + 深度集成 + 闸门/剪枝）
@@ -44,6 +44,7 @@ src/qqqnn/
                     har.py（HAR 波动率模型；主模型 mlp_har = 带闸门的神经网络 + HAR 各占一半的波动）
                     latent.py（隐变量 z：用样本外偏差修正预测，每任务 2 个参数）
   fan/              intraday.py（日内 U 型、FOMC 倍数校准）  simulate.py（蒙特卡洛路径）  aci.py（自适应宽度）
+  review.py         复盘分析：回测按年份/VIX/FOMC 拆开命中率，实盘出错时记录最反常的特征，漂移报警
   tracking.py       训练进度 → results/runs/<id>/progress.jsonl、status.json
   live.py           每天的预测存档与复盘 → results/live/<预测日>/；每周重训的模型包在 results/models/（不入库）
   pipeline.py       唯一的流程编排处：run_backtest / run_weekly / run_weekly_experiment / 前端用的汇总函数
@@ -101,9 +102,13 @@ uv run qqq compare-groups --add volume --add calendar   # 特征组对照：基�
 uv run qqq weekly-exp --arm W1G  # 逐周训练实验（W1 微调 / W1G +闸门 / W2 过拟合+污染 / W3 随机标签）
 uv run qqq render --run <id> --format both   # 把逐周实验渲染成训练回放视频（需要 ffmpeg）
 uv run qqq tune-gates --stage select  # 神经元开关比例调参（select → confirm，每段只能跑一次）
+uv run qqq tune-arch --stage select   # 网络结构调参（预先登记的候选，select → confirm，每段只能跑一次）
+uv run qqq mine                  # 自动挖因子：只用挖掘期筛选，写 configs/mined_features.yaml（组名 mined）
+uv run qqq tune-dir              # 方向候选搜索（特征组 × 结构 × 损失），选段挑冠军、确认段验证，可断点续跑
 uv run qqq model-card            # 训练一次主模型，写出「网络里都有什么、各占多少」（前端「模型里有什么」页）
 uv run qqq daily                 # 每天流程（等同前端按钮）：复盘 → 本周未训练则重训 → 预测到本周最后一个交易日；--now 可模拟时间
 uv run qqq weekly                # 强制重训一次再预测（等同 daily --retrain）
+uv run qqq backfill --week 2026-12-07  # 事后补算某周没跑的日子 → results/backfill/（图上虚线，不算实盘成绩）
 uv run qqq app                   # 启动前端 http://localhost:8501
 ```
 
@@ -111,8 +116,11 @@ uv run qqq app                   # 启动前端 http://localhost:8501
 
 - 标识符用英文，注释、文档、前端文案用中文
 - 函数尽量是纯函数；配置通过参数 `cfg` 传入，不读全局状态
-- 「目标资产自身」类特征一律依赖面板里的 `TARGET`（不要直接写 `QQQ`），多资产训练才能正确替换；只想描述 QQQ 本身的特征才用 `QQQ`
+- 「目标资产自身」类特征一律依赖面板里的 `TARGET`，多资产训练才能正确替换；只想描述目标资产本身（不随多资产替换）的特征用 `MAIN`。
+  代码里不写 `"QQQ"`：目标资产是 `configs/base.yaml` 的 `target.symbol`
+- **不写死常量**：交易时段、阈值、路径、随机种子等一律放进 `configs/`（交易时段在 `market`，由 `data/calendar.py` 统一读出）
 - 事件日历（FOMC、CPI、休市）在 `configs/events/`，CPI 来自 BLS（bls.gov 拒绝脚本访问，需在浏览器里取）
+- 训练只用 CPU：网络太小，GPU 实测更慢（见 DECISIONS.md）；集成的各个种子用 `torch.func.vmap` 堆叠成一次训练
 - 5 分钟数据：Alpaca 为主（`.env` 密钥），Yahoo 只补最近一段且不覆盖已有数据；FOMC 和休市日历每年年底补充下一年（`configs/events/`）
 - 时间一律用美东时间、无时区的 `pandas.Timestamp`；周用「周一日期」标识，锚点用「该周最后一个交易日」
 - 新代码要有类型标注；保持 `ruff check` 通过

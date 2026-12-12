@@ -35,7 +35,7 @@ def _weekly_Y(start="2008-01-04", end="2026-11-27"):
 def test_features_do_not_use_future():
     """改动某日之后的数据，该日及以前的所有特征值必须完全不变。"""
     panel = _fake_panel()
-    cut = panel["QQQ"].index[600]
+    cut = panel["MAIN"].index[600]
     base = build_daily_features(panel, list(FEATURES))
     shocked = {k: v.where(v.index <= cut, v * 3.0) for k, v in panel.items()}
     after = build_daily_features(shocked, list(FEATURES))
@@ -182,7 +182,7 @@ def test_target_window_features_use_only_schedule():
     names = ["fomc_next_week", "cpi_next_week", "opex_next_week", "month_end_next_week", "short_week_next",
              "days_left"]
     full = build_daily_features(panel, names)
-    cut = panel["QQQ"].index[500]
+    cut = panel["MAIN"].index[500]
     short = build_daily_features({k: v[v.index <= cut] for k, v in panel.items()}, names)
     pd.testing.assert_frame_equal(full.loc[:cut], short)
 

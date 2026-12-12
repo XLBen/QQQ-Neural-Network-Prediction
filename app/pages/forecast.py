@@ -7,7 +7,7 @@ import ui
 from qqqnn import live, pipeline
 from qqqnn.data.sources import load_intraday
 
-cfg = ui.setup("QQQ 接下来怎么走")
+cfg = ui.setup(f"{ui.symbol()} 接下来怎么走")
 ui.daily_panel(cfg)
 
 days = live.list_days(cfg)
@@ -70,6 +70,41 @@ risk = [x for x, q in (("波动", ctx.get("vol")), ("大跌风险", ctx.get("p_c
 st.info(f"**一句话：** 方向上{lean}{dir_note}，不要靠它判断涨跌。"
         + (f"{'和'.join(risk)}明显高于平常，区间要看宽一些。" if risk else "波动和大跌风险都在正常范围。"))
 
+# —— 有把握才出手 + 整周逐日（已过去的日子给实际涨跌，还没到的给预测）——
+wk = live.week_view(cfg, day)
+if p.get("call"):
+    v = p["call"]["value"]
+    cl, _ = st.columns([1, 2])
+    ui.card(cl, "有把握吗", p["call"]["label"],
+            f"上涨概率高于过去 75% 的周才算有把握看涨（阈值 {p['call']['hi']:.0%}）",
+            ui.GREEN if v == 1 else (ui.RED if v == -1 else None))
+hits = {x["day"]: x for x in (review or {}).get("path", [])}
+cols = st.columns(len(wk["days"]))
+for col, x in zip(cols, wk["days"], strict=True):
+    d = pd.Timestamp(x["day"])
+    name = f"{ui.WEEKDAY[d.weekday()]} {d:%m/%d}"
+    if x["past"]:
+        r = x["actual_return"]
+        col.metric(name, "—" if r is None else f"{'↑' if r > 0 else '↓'}{abs(r):.1%}",
+                   help="实际涨跌：这天收盘相对前一天收盘")
+        col.caption("已过去 · 实际")
+    elif x["p_up"] is None:
+        col.metric(name, "—", help="这份存档没有逐日预测")
+        col.caption("预测")
+    else:
+        res = hits.get(x["day"])
+        mark = "" if res is None else (" ✅" if res["hit"] else " ❌")
+        col.metric(name, f"{'↑' if x['p_up'] > 0.5 else '↓'}{x['p_up']:.0%}{mark}",
+                   help="相对预测日收盘，这天收盘更高的概率")
+        col.caption("预测 · 上涨概率")
+st.caption("整周逐日：已过去的日子是实际涨跌，之后的日子是预测（相对预测日收盘更高的概率）。单日方向接近抛硬币，看个大概。")
+pm = (review or {}).get("postmortem")
+if pm:
+    with st.expander("复盘：这次为什么出问题"):
+        st.markdown(("方向判错。" if pm["direction_wrong"] else "") + ("收盘跑出了 80% 区间。" if pm["outside_band80"] else "")
+                    + " 预测那天最反常的特征（相对训练数据的标准分）：")
+        st.dataframe(pd.DataFrame(pm["unusual_features"]), hide_index=True)
+
 # —— 已复盘 / 进行中 ——
 bars = load_intraday(cfg)
 if review:
@@ -91,13 +126,19 @@ else:
 # —— 图 ——
 same = [d for d in live.same_target(cfg, day) if d < day]
 earlier = [(f"{d:%m-%d}（{ui.WEEKDAY[d.weekday()]}）收盘后", live.load_day(cfg, d)["fan"]) for d in same]
+bf = [(f"{d:%m-%d}（{ui.WEEKDAY[d.weekday()]}）收盘后", f) for d, f in live.backfill_same_target(cfg, p["target"])
+      if d < day and not live.exists(cfg, d)]
 c1, c2, c3 = st.columns(3)
 detail = c1.toggle("显示更多细节（50% 区间、模拟路径、另一种可能）", value=False)
 show_typ = c2.toggle("显示一条典型走法（示意，不是预测）", value=False)
-show_old = c3.toggle(f"显示这周之前的预测（{len(earlier)} 份）", value=True, disabled=not earlier)
+n_old = len(earlier) + len(bf)
+show_old = c3.toggle(f"显示这周之前的预测（{len(earlier)} 份当时做的" + (f" + {len(bf)} 份事后补算" if bf else "") + "）",
+                     value=True, disabled=not n_old)
 st.plotly_chart(ui.fan_figure(fan, bars, "", scenario, detail=detail, earlier=earlier if show_old else None,
                               typical=fan.get("typical") if show_typ else None,
-                              start_label=f"{day:%m-%d} 收盘"), use_container_width=True)
+                              start_label=f"{day:%m-%d} 收盘", week_times=wk["times"],
+                              backfill=bf if show_old else None),
+                use_container_width=True)
 
 with st.expander("怎么读这张图"):
     st.markdown(
@@ -106,7 +147,9 @@ with st.expander("怎么读这张图"):
         "- **粗线（绿涨红跌）= 预测走向**：把 2000 条模拟走势按终点收在起点之上/之下分成两组，取概率高的那一组的中间走势。\n"
         "- **蓝色带 = 80% 可能区间**：每个时刻价格有 80% 的可能落在带内。越往后越宽；每天开盘的台阶是隔夜跳空。\n"
         "- **黄线 = 这周之前几天的预测**：越早越淡。把每天的预测连起来，就能看到预测是怎么跟着市场一天天修正的。\n"
-        "- **橙红线 = 实际走势**：开盘后叠加上来，用来对照。灰色底是预测之前已经过去的时间。\n"
+        "- **淡紫虚线 = 事后补算**：当时没跑流程的日子，事后按当时的规则补出来（模型只用上周五收盘前的数据训练，"
+        "每天只用当天收盘前的数据）。不是当时真的做出的预测，不计入实盘成绩和复盘。\n"
+        "- **橙红线 = 实际走势**：开盘后叠加上来，用来对照。图从本周一画起，灰色底是预测之前已经过去的日子（只有实际走势）。\n"
         "- **为什么预测线本身接近直线？** 它是很多条可能走势的平均。每天往哪边走数据里几乎预测不了（详见「方向攻关实验」），"
         "只有历史上验证过的规律会画进去：隔夜跳空平均略涨、周二周三略强等，幅度只有几个基点。\n"
         "- **典型走法（虚线，可选）**：从模拟路径里挑出终点和波动都最「居中」的一条，让你看到真实走势大概长什么样。"

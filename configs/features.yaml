@@ -64,6 +64,19 @@ groups:
     - own_dist_ma200
   horizon:      # 每天预测：目标期还剩几个交易日（2026-12-10 改为日度样本时加入）
     - days_left
+  # 候选组（2026-12-10 加入，由 compare-groups 对照实验决定是否启用）
+  crypto:       # 比特币 2014 年起、以太坊与稳定币 2017 年起
+    - btc_ret_1w
+    - btc_ret_4w
+    - eth_vs_btc_4w
+    - stablecoin_chg_4w
+  fx_risk:
+    - audjpy_ret_1w
+    - audjpy_ret_4w
+    - asia_fx_4w
+  liquidity:
+    - net_liq_chg_4w
+    - net_liq_chg_12w
   calendar:
     - opex_next_week
     - month_end_next_week

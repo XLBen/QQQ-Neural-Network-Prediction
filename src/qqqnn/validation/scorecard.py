@@ -16,7 +16,13 @@ COLUMNS = [
     "auc_up", "brier_up", "brier_base", "brier_skill",
     "vol_mae_log", "vol_mae_naive", "auc_crash",
     "strat_sharpe", "bh_sharpe", "strat_maxdd", "bh_maxdd",
-    "dir_hit", "dir_hit_base", "dir_pvalue", "dir_hit_wk", "dir_hit_base_wk", "auc_up_wk", "n_wk", "train_auc_up", "notes",
+    "dir_hit", "dir_hit_base", "dir_pvalue", "dir_hit_wk", "dir_hit_base_wk", "auc_up_wk", "n_wk", "train_auc_up",
+    # 有把握才出手（add_calls）：出手比例、出手时命中率、同期永远猜涨的命中率、单侧二项检验 p 值、
+    # 「只在有把握看跌时判跌，其余判涨」这一整套规则的全体命中率
+    "cov_conf", "hit_conf", "hit_conf_base", "conf_pvalue", "hit_policy",
+    # 逐日走向（周五锚点 → 下周第 k 个交易日收盘相对周五收盘）：命中率与永远猜涨
+    *[f"hit_h{k}" for k in range(1, 6)], *[f"base_h{k}" for k in range(1, 6)],
+    "notes",
 ]
 
 
@@ -46,6 +52,49 @@ def dir_pvalue(p_up: pd.Series, y_up: pd.Series) -> float:
     b = int((down & (y_up == 0)).sum())
     c = int((down & (y_up == 1)).sum())
     return float(binom.sf(b - 1, b + c, 0.5)) if b + c else 1.0
+
+
+def add_calls(oof: pd.DataFrame, Y: pd.DataFrame, conf: dict) -> pd.DataFrame:
+    """有把握才出手：call = 1（有把握看涨）/ -1（有把握看跌）/ 0（不确定）。
+
+    阈值只用「此前」互不重叠整周上的 p_up 分布（扩张窗口分位数，至少 min_history 周）：
+    p_up ≥ 过去 hi_q 分位 → 看涨；p_up ≤ 过去 lo_q 分位且 < 0.5 → 看跌。不看任何标签，所以不会泄漏。
+    """
+    y = Y.loc[oof.index]
+    wk = (y["week_end"] == 1).to_numpy() if "week_end" in y else np.ones(len(y), dtype=bool)
+    s = oof.loc[wk, "p_up"]
+    ex = s.expanding(conf["min_history"])
+
+    def thr(q: float) -> pd.Series:
+        return ex.quantile(q).reindex(oof.index).ffill().shift(1)
+
+    hi, lo = thr(conf["hi_q"]), thr(conf["lo_q"])
+    p = oof["p_up"]
+    call = np.where(p >= hi, 1.0, np.where((p <= lo) & (p < 0.5), -1.0, 0.0))
+    return oof.assign(call=call, conf_hi=hi, conf_lo=lo)
+
+
+def _conf_metrics(o: pd.DataFrame, yy: pd.DataFrame) -> dict:
+    from scipy.stats import binom
+
+    out: dict = {}
+    if "call" in o and len(o):
+        up = yy["y_up"].astype(bool).to_numpy()
+        call = o["call"].to_numpy()
+        made = call != 0
+        right = ((call == 1) & up) | ((call == -1) & ~up)
+        base = float(up.mean())
+        k, n = int(right[made].sum()), int(made.sum())
+        out.update(cov_conf=float(made.mean()), hit_conf=float(k / n) if n else np.nan, hit_conf_base=base,
+                   conf_pvalue=float(binom.sf(k - 1, n, base)) if n else np.nan,
+                   hit_policy=float(np.where(call == -1, ~up, up).mean()))
+    for k in range(1, 6):
+        if f"p_h{k}" in o and f"y_up_h{k}" in yy:
+            ok = yy[f"y_up_h{k}"].notna().to_numpy()
+            yk = yy[f"y_up_h{k}"].to_numpy()[ok]
+            out[f"hit_h{k}"] = float(((o[f"p_h{k}"].to_numpy()[ok] > 0.5) == (yk == 1)).mean()) if ok.any() else np.nan
+            out[f"base_h{k}"] = float(yk.mean()) if ok.any() else np.nan
+    return out
 
 
 def period_slice(oof: pd.DataFrame, start: str, end: str) -> pd.DataFrame:
@@ -96,6 +145,7 @@ def _week_metrics(oof: pd.DataFrame, y: pd.DataFrame) -> dict:
         "dir_hit_base_wk": float(yy["y_up"].mean()),
         "auc_up_wk": float(roc_auc_score(yy["y_up"], o["p_up"])) if yy["y_up"].nunique() > 1 else np.nan,
         "n_wk": int(len(o)),
+        **_conf_metrics(o, yy),
     }
 
 

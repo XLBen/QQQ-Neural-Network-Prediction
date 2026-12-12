@@ -8,6 +8,7 @@ run_daily     每天收盘后：拉数据 → 复盘 → （每周一次 train_b
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -80,7 +81,6 @@ def n_workers(cfg: dict, n_tasks: int) -> int:
 def _worker_init(cfg: dict, ds: Dataset, run_dir: str | None) -> None:
     import torch
 
-    import qqqnn.models.nn  # noqa: F401  先导入（它在导入时设定线程数），再覆盖为每进程的线程数
     torch.set_num_threads(int(cfg.get("compute", {}).get("threads_per_worker", 1)))
     _W.update(cfg=cfg, ds=ds, tracker=WorkerTracker(Path(run_dir) if run_dir else None))
 
@@ -160,7 +160,7 @@ def run_backtest(cfg: dict, models: list[str], tracker, ds: Dataset,
     oofs = {}
     for k, base_name in enumerate(models):
         name = base_name + suffix
-        oof = pd.concat(preds[k * len(folds):(k + 1) * len(folds)])
+        oof = scorecard.add_calls(pd.concat(preds[k * len(folds):(k + 1) * len(folds)]), ds.Y, cfg["confidence"])
         oofs[name] = oof
         if record:
             _record(cfg, tracker, name, oof, ds.Y, f"{folds[0].name}-{folds[-1].name}", notes)
@@ -236,7 +236,7 @@ def _calibrate(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame) -> dict:
     M = simulate.mixing_draws(s_res, 20000)
     records = pd.DataFrame({"p_up": oof["p_up"], "vol": oof["vol"], "actual": np.log1p(y["y_ret"])})
     records = pd.concat([records, live.live_records(cfg)]).sort_index()
-    hist = aci.run_aci(records, f["target_coverage"], f["aci_gamma"], M)
+    hist = aci.run_aci(records, f["target_coverage"], f["aci_gamma"], M, tuple(f["aci_alpha_bounds"]))
     alpha = hist.attrs["next_alpha"]
     return {"s_res": s_res, "alpha": alpha, "kappa": aci.kappa_from_alpha(alpha, f["target_coverage"], M),
             "raw_coverage": float(1 - hist["raw_miss"].mean()), "aci_coverage": float(1 - hist["miss"].mean()),
@@ -257,7 +257,7 @@ def _fan_inputs(cfg: dict, cutoff: pd.Timestamp, days: list[pd.Timestamp] | None
     """
     days = days or target_days(cutoff)[1]
     f = cfg["fan"]
-    daily = store.load(cfg, "yahoo", "QQQ")
+    daily = store.load(cfg, "yahoo", cfg["target"]["symbol"])
     daily = daily[daily.index <= cutoff]
     bars = load_intraday(cfg)
     if bars is not None:
@@ -266,7 +266,8 @@ def _fan_inputs(cfg: dict, cutoff: pd.Timestamp, days: list[pd.Timestamp] | None
     fomc = calendar.fomc_days()
     if bars is not None:
         shares_slot = intraday.slot_shares(bars, cutoff, f["intraday_lookback_years"], fomc)
-        fomc_mult, fomc_n = intraday.fomc_multiplier(bars, cutoff, fomc, fallback=f["fomc_multiplier_fallback"])
+        fomc_mult, fomc_n = intraday.fomc_multiplier(bars, cutoff, fomc, fallback=f["fomc_multiplier_fallback"],
+                                                  min_events=f["fomc_min_events"])
     else:
         shares_slot, fomc_mult, fomc_n = np.ones(78) / 78, f["fomc_multiplier_fallback"], 0
     s_on = intraday.overnight_share(daily, cutoff, f["overnight_lookback_years"])
@@ -303,7 +304,7 @@ def _fan(cfg: dict, cutoff: pd.Timestamp, pred: pd.Series, cal: dict) -> tuple[d
     paths = _paths(cfg, inp, pred["p_up"], pred["vol"], cal["kappa"], cal["s_res"], S0, base=inp["base"])
     fan = simulate.fan_summary(inp["grid"], paths, f["quantiles"], f["n_sample_paths"])
     expected = simulate.expected_path(S0, pred["p_up"], pred["vol"], cal["kappa"], inp["shares"], inp["base"])
-    fan.update(S0=S0, scenarios=simulate.scenarios(paths, S0), **inp["meta"],
+    fan.update(S0=S0, scenarios=simulate.scenarios(paths, S0, cfg["fan"]["weak_strength"]), **inp["meta"],
                expected=np.round(expected, 3).tolist(), typical=np.round(simulate.typical_path(paths), 3).tolist(),
                drift_profile=_profile_summary(inp["profile"]))
     return fan, S0
@@ -323,7 +324,7 @@ def _apply_latent(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame, raw: pd.Series)
 
 
 def review_completed(cfg: dict, tracker) -> list[dict]:
-    qqq = store.load(cfg, "yahoo", "QQQ")
+    qqq = store.load(cfg, "yahoo", cfg["target"]["symbol"])
     bars = load_intraday(cfg)
     out = []
     for day in live.list_days(cfg):
@@ -352,12 +353,15 @@ def latest_bundle(cfg: dict) -> dict | None:
         return pickle.load(fh)
 
 
-def train_bundle(cfg: dict, ds: Dataset, tracker) -> dict:
-    """每周一次：滚动前推回测（样本外预测 → 隐变量 z 参数、ACI 校准），再用全部历史训练正式模型。固定超参数（铁律 6）。"""
+def train_bundle(cfg: dict, ds: Dataset, tracker, save: bool = True, notes: str = "weekly-retrain") -> dict:
+    """每周一次：滚动前推回测（样本外预测 → 隐变量 z 参数、ACI 校准），再用全部历史训练正式模型。固定超参数（铁律 6）。
+
+    save=False（事后补算用）时不写 results/models，免得被当成本周的正式模型。
+    """
     import pickle
 
     tracker.message(f"每周重训：训练截止 {ds.pred_anchor.date()} 收盘；样本 {len(ds.X)} 天，特征 {ds.X.shape[1]} 个")
-    oofs = run_backtest(cfg, [MAIN_MODEL, *BASELINES], SubTracker(tracker, 0.0, 0.85), ds, notes="weekly-retrain")
+    oofs = run_backtest(cfg, [MAIN_MODEL, *BASELINES], SubTracker(tracker, 0.0, 0.85), ds, notes=notes)
     lcfg = cfg["models"]["latent"]
     oof_main = oofs[MAIN_MODEL]
     if lcfg["enabled"]:
@@ -376,13 +380,14 @@ def train_bundle(cfg: dict, ds: Dataset, tracker) -> dict:
         m.fit(*_rows(ds, fold.train, pool), *_rows(ds, fold.val, pool), tracker, "live")
         models[name] = m
     save_model_card(cfg, models[MAIN_MODEL], ds.X.loc[fold.train], tracker.dir / "model_card.json")
-    bundle = {"cutoff": ds.pred_anchor, "run_id": tracker.run_id, "trained_at": datetime.now().isoformat("seconds"),
+    bundle = {"cutoff": ds.pred_anchor, "run_id": tracker.run_id, "trained_at": datetime.now().isoformat(timespec="seconds"),
               "models": models, "oof_main": oofs[MAIN_MODEL], "Y": ds.Y,
               "cal": {k: v for k, v in cal.items() if k != "history"}}
-    d = _models_dir(cfg) / str(ds.pred_anchor.date())
-    d.mkdir(parents=True, exist_ok=True)
-    with (d / "bundle.pkl").open("wb") as fh:
-        pickle.dump(bundle, fh)
+    if save:
+        d = _models_dir(cfg) / str(ds.pred_anchor.date())
+        d.mkdir(parents=True, exist_ok=True)
+        with (d / "bundle.pkl").open("wb") as fh:
+            pickle.dump(bundle, fh)
     return bundle
 
 
@@ -407,6 +412,12 @@ def run_daily(cfg: dict, now: datetime | None = None, fetch: bool = True, retrai
             tracker.status(stage="下载数据", progress=0.0)
             fetch_all(cfg, tracker.message)
         review_completed(cfg, tracker)
+        from qqqnn.review import drift_alarm
+
+        drift = drift_alarm(live.week_reviews(cfg), cfg["review"]["drift_window"])
+        if drift["alarm"]:
+            tracker.message(f"⚠️ 漂移报警：最近 {drift['n']} 个整周方向命中 {drift['hit']:.0%}，"
+                            f"低于同期上涨比例 {drift['base']:.0%}；本次提前用固定超参数重训")
         ds = build_dataset(cfg, now)
         cal_days = calendar.rule_trading_days()
         expected = calendar.complete_trading_days(cal_days[cal_days <= pd.Timestamp(now).normalize()], now)[-1]
@@ -421,32 +432,16 @@ def run_daily(cfg: dict, now: datetime | None = None, fetch: bool = True, retrai
             return tracker.run_id
         week_anchor = calendar.complete_week_anchors(ds.X.index.union(ds.X_pred.index), now)[-1]
         bundle = None if retrain else latest_bundle(cfg)
-        if bundle is None or bundle["cutoff"] < week_anchor:
+        stale = bundle is not None and drift["alarm"] and bundle["cutoff"] < ds.pred_anchor
+        if bundle is None or bundle["cutoff"] < week_anchor or stale:
             bundle = train_bundle(cfg, ds, tracker)
         else:
             tracker.message(f"本周模型已训练（截止 {bundle['cutoff'].date()}），直接预测")
-        models, cal = bundle["models"], bundle["cal"]
-        preds = {k: m.predict(ds.X_pred).iloc[0] for k, m in models.items()}
-        raw = preds[MAIN_MODEL]
-        p, latent_info = raw, None
-        if cfg["models"]["latent"]["enabled"]:
-            p, latent_info = _apply_latent(cfg, bundle["oof_main"], bundle["Y"], raw)
-        tracker.status(stage="生成扇面", progress=0.98)
-        fan, S0 = _fan(cfg, ds.pred_anchor, p, cal)
-        lo, hi = aci.band(p["p_up"], p["vol"], 1 - cfg["fan"]["target_coverage"], cal["M"], cal["kappa"])
-        prediction = {
-            "day": str(ds.pred_anchor.date()), "cutoff": str(ds.pred_anchor.date()), "target": str(target.date()),
-            "h": len(days), "created_at": datetime.now().isoformat(timespec="seconds"), "run_id": tracker.run_id,
-            "model_run": bundle["run_id"], "model_cutoff": str(bundle["cutoff"].date()), "model": MAIN_MODEL,
-            "p_up": float(p["p_up"]), "p_crash": float(p["p_crash"]), "vol": float(p["vol"]),
-            "p_up_std": float(p["p_up_std"]), "S0": S0,
-            "kappa": cal["kappa"], "alpha": cal["alpha"], "s_res": cal["s_res"], "band80": [float(lo), float(hi)],
-            "raw": {c: float(raw[c]) for c in ("p_up", "p_crash", "vol")}, "latent": latent_info,
-            "baselines": {k: {c: float(v[c]) for c in ("p_up", "p_crash", "vol")} for k, v in preds.items()},
-            "features": {k: (None if pd.isna(v) else float(v)) for k, v in ds.X_pred.iloc[0].items()},
-        }
+        prediction, fan = _make_prediction(cfg, ds, bundle, tracker, drift)
+        p = prediction
         live.save_prediction(cfg, ds.pred_anchor, prediction, fan)
-        tracker.message(f"✅ 已存档 {ds.pred_anchor.date()} 收盘后的预测（目标 {target.date()} 收盘，{len(days)} 个交易日）："
+        tracker.message(f"✅ 已存档 {ds.pred_anchor.date()} 收盘后的预测"
+                        f"（目标 {prediction['target']} 收盘，{prediction['h']} 个交易日）："
                         f"上涨概率 {p['p_up']:.1%}，波动 {p['vol']:.2%}，大跌概率 {p['p_crash']:.1%}")
         tracker.close(ok=True)
     except Exception as e:
@@ -454,6 +449,99 @@ def run_daily(cfg: dict, now: datetime | None = None, fetch: bool = True, retrai
         tracker.close(ok=False, error=repr(e))
         raise
     return tracker.run_id
+
+
+def run_backfill(cfg: dict, week_monday: pd.Timestamp) -> str:
+    """事后补算某周当时没跑的每日预测，写到 results/backfill/（不进 results/live，不参与实盘复盘和成绩）。
+
+    完全按当时的规则：模型包用上一周最后一个交易日收盘为止的数据训练（固定超参数），
+    每个预测日只用当天收盘前的数据（build_dataset 按模拟时间截断）。已有实盘存档或补算存档的日子跳过。
+    局限：缓存里的 FRED 宏观数据是最新修订值，和当时公布的初值可能略有差别。
+    """
+    week_monday = calendar.week_start(week_monday)
+    cal_days = calendar.rule_trading_days()
+    prev = cal_days[cal_days < week_monday][-1]  # 上周最后一个交易日：周五收盘后预测整周
+    week = calendar.trading_days_of_week(week_monday)
+    days = [prev, *week[:-1]]  # 本周最后一个交易日收盘后预测的是下一周，不属于这一周
+    ready = calendar.DATA_READY
+    tracker = Tracker(cfg, "backfill")
+    try:
+        todo = [d for d in days if not live.exists(cfg, d) and not live.backfill_exists(cfg, d)]
+        if not todo:
+            tracker.message("这一周没有需要补算的日子")
+            tracker.close(ok=True)
+            return tracker.run_id
+        def at(d: pd.Timestamp) -> datetime:
+            return datetime.combine(d.date(), ready)
+
+        ds0 = build_dataset(cfg, at(prev))
+        assert ds0.pred_anchor == prev, f"数据里没有 {prev.date()} 的收盘"
+        tracker.message(f"事后补算：模型用 {prev.date()} 收盘为止的数据训练，补 {', '.join(str(d.date()) for d in todo)}")
+        bundle = train_bundle(cfg, ds0, tracker, save=False, notes=f"backfill-{prev.date()}")
+        for d in todo:
+            ds = ds0 if d == prev else build_dataset(cfg, at(d))
+            assert ds.pred_anchor == d, f"数据里没有 {d.date()} 的收盘"
+            prediction, fan = _make_prediction(cfg, ds, bundle, tracker, {"alarm": False, "n": 0})
+            prediction["backfill"] = True
+            live.save_backfill(cfg, d, prediction, fan)
+            tracker.message(f"补算 {d.date()} 收盘后 → {prediction['target']}：上涨概率 {prediction['p_up']:.1%}")
+        tracker.close(ok=True)
+    except Exception as e:
+        tracker.message(f"❌ 失败：{e!r}")
+        tracker.close(ok=False, error=repr(e))
+        raise
+    return tracker.run_id
+
+
+def _make_prediction(cfg: dict, ds: Dataset, bundle: dict, tracker, drift: dict) -> tuple[dict, dict]:
+    """用模型包预测 ds.pred_anchor 收盘后到本周最后一个交易日：返回 (prediction, fan)。每天流程和事后补算共用。"""
+    target, days = target_days(ds.pred_anchor)
+    models, cal = bundle["models"], bundle["cal"]
+    preds = {k: m.predict(ds.X_pred).iloc[0] for k, m in models.items()}
+    raw = preds[MAIN_MODEL]
+    p, latent_info = raw, None
+    if cfg["models"]["latent"]["enabled"]:
+        p, latent_info = _apply_latent(cfg, bundle["oof_main"], bundle["Y"], raw)
+    tracker.status(stage="生成扇面", progress=0.98)
+    fan, S0 = _fan(cfg, ds.pred_anchor, p, cal)
+    lo, hi = aci.band(p["p_up"], p["vol"], 1 - cfg["fan"]["target_coverage"], cal["M"], cal["kappa"])
+    prediction = {
+        "day": str(ds.pred_anchor.date()), "cutoff": str(ds.pred_anchor.date()), "target": str(target.date()),
+        "h": len(days), "created_at": datetime.now().isoformat(timespec="seconds"), "run_id": tracker.run_id,
+        "model_run": bundle["run_id"], "model_cutoff": str(bundle["cutoff"].date()), "model": MAIN_MODEL,
+        "p_up": float(p["p_up"]), "p_crash": float(p["p_crash"]), "vol": float(p["vol"]),
+        "p_up_std": float(p["p_up_std"]), "S0": S0,
+        "kappa": cal["kappa"], "alpha": cal["alpha"], "s_res": cal["s_res"], "band80": [float(lo), float(hi)],
+        "raw": {c: float(raw[c]) for c in ("p_up", "p_crash", "vol")}, "latent": latent_info,
+        "baselines": {k: {c: float(v[c]) for c in ("p_up", "p_crash", "vol")} for k, v in preds.items()},
+        "features": {k: (None if pd.isna(v) else float(v)) for k, v in ds.X_pred.iloc[0].items()},
+        **_live_extras(cfg, bundle, models[MAIN_MODEL], ds, raw, days),
+        "drift": drift,
+    }
+    return prediction, fan
+
+
+def _live_extras(cfg: dict, bundle: dict, model, ds: Dataset, raw: pd.Series, days: list) -> dict:
+    """每日预测的附加信息：有把握才出手的判断、逐日走向、今天各特征相对训练集的 z 分数（复盘用）。"""
+    out: dict = {}
+    oof = bundle["oof_main"]
+    y = bundle["Y"].loc[oof.index]
+    wk = oof.loc[(y["week_end"] == 1).to_numpy(), "p_up"] if "week_end" in y else oof["p_up"]
+    c = cfg["confidence"]
+    if len(wk) >= c["min_history"]:
+        hi, lo = float(wk.quantile(c["hi_q"])), float(wk.quantile(c["lo_q"]))
+        p = float(raw["p_up"])
+        call = 1 if p >= hi else (-1 if p <= lo and p < 0.5 else 0)
+        out["call"] = {"value": call, "label": {1: "有把握看涨", -1: "有把握看跌", 0: "不确定（默认偏涨）"}[call],
+                       "hi": hi, "lo": lo}
+    out["path"] = [{"day": str(d.date()), "k": k + 1, "p_up": float(raw[f"p_h{k + 1}"])}
+                   for k, d in enumerate(days) if f"p_h{k + 1}" in raw]
+    prep = getattr(model, "prep", None)
+    if prep is not None:
+        x = ds.X_pred.iloc[0].reindex(prep.cols)
+        z = (x - prep.mean) / prep.std
+        out["feature_z"] = {k: round(float(v), 3) for k, v in z.items() if pd.notna(v)}
+    return out
 
 
 # —— 逐周训练实验（底模 + 每周微调）与逐周追踪 ——
@@ -501,7 +589,7 @@ def _run_online(cfg: dict, arm: str, ds: Dataset, start: str, end: str, tracker,
     n_qqq = len(train)  # _rows 把 QQQ 的行放在最前面
     base_auc = m.train_auc(Xtr.iloc[:n_qqq], Ytr.iloc[:n_qqq])  # 底模在「它训练时见过的标签」上的拟合程度
 
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(cfg["random_seed"])
     seen = train.union(val)
     rows, snaps = [], []
     for i, fold in enumerate(folds):
@@ -561,8 +649,8 @@ def weekly_track(cfg: dict, ds: Dataset, oof: pd.DataFrame) -> pd.DataFrame:
     """逐周追踪表：每周的目标价、80% 区间（在线 ACI 校准）、主情景、实际收盘与是否命中。"""
     f = cfg["fan"]
     target, gamma = f["target_coverage"], f["aci_gamma"]
-    close = store.load(cfg, "yahoo", "QQQ")["Close"]
-    rng = np.random.default_rng(0)
+    close = store.load(cfg, "yahoo", cfg["target"]["symbol"])["Close"]
+    rng = np.random.default_rng(cfg["random_seed"])
     eps, Z = rng.standard_normal(20000), rng.standard_normal(20000)
     alpha, resid, rows = 1 - target, [], []
     for t, r in oof.iterrows():
@@ -587,7 +675,7 @@ def weekly_track(cfg: dict, ds: Dataset, oof: pd.DataFrame) -> pd.DataFrame:
             "actual_close": float(close.loc[y["next_anchor"]]), "actual_ret": float(y["y_ret"]),
             "hit": (main == "up") == (y["y_ret"] > 0), "in_band": not miss,
         })
-        alpha = float(np.clip(alpha + gamma * ((1 - target) - float(miss)), aci.ALPHA_MIN, aci.ALPHA_MAX))
+        alpha = float(np.clip(alpha + gamma * ((1 - target) - float(miss)), *cfg["fan"]["aci_alpha_bounds"]))
         resid.append(float(np.log(y["y_vol"]) - np.log(r["vol"])))
     out = pd.DataFrame(rows).set_index("anchor")
     out["cum_hit"] = out["hit"].expanding().mean()
@@ -960,6 +1048,92 @@ def run_gate_tuning(cfg: dict, tracker, stage: str, now: datetime | None = None)
     return out
 
 
+# —— 网络结构调参（2026-12-10 预先登记，见 DECISIONS.md）——
+# 候选在「选择期」各跑一次挑冠军，冠军在「确认期」与现行结构再比一次；每段只能跑一次，保留集不动。
+# 方向已确认没有预测力，所以按模型真正有用的两项（波动、大跌）评判，方向和 Brier 只要求不明显变差。
+ARCH_CANDIDATES: dict[str, dict] = {
+    "现行": {},
+    "种子10": {"seeds": list(range(10))},      # 集成从 5 个种子加到 10 个（堆叠训练后代价很小）
+    "任务塔8": {"head_hidden": 8},              # 三个任务各一个 8 神经元的小输出塔
+    "线性旁路": {"skip": True},                 # 输入直接线性连到输出（宽 + 深）
+}
+ARCH_STAGES = {"select": (2013, 2018), "confirm": (2019, 2023)}
+ARCH_TOL = {"vol": 0.002, "crash": 0.005, "brier": 0.002, "dir": 0.01}  # 「不明显变差」的容差
+ARCH_GAIN = {"vol": 0.003, "crash": 0.01}                               # 「变好」的最小幅度
+
+
+def _arch_cfg(cfg: dict, overrides: dict, years: tuple[int, int]) -> dict:
+    import copy
+
+    c = copy.deepcopy(cfg)
+    c["models"]["mlp"].update(copy.deepcopy(overrides))
+    c["validation"].update(first_test_year=years[0], last_test_year=years[1])
+    return c
+
+
+def _arch_verdict(r: dict, cur: dict) -> dict:
+    """相对现行结构：是否不变差、是否变好、综合得分（波动每好 0.01 记 1 分，大跌 AUC 每好 0.02 记 1 分）。"""
+    t, g = ARCH_TOL, ARCH_GAIN
+    no_worse = (r["vol_mae_log"] <= cur["vol_mae_log"] + t["vol"] and r["auc_crash"] >= cur["auc_crash"] - t["crash"]
+                and r["brier_skill"] >= cur["brier_skill"] - t["brier"] and r["dir_hit_wk"] >= cur["dir_hit_wk"] - t["dir"])
+    better = (r["vol_mae_log"] <= cur["vol_mae_log"] - g["vol"] or r["auc_crash"] >= cur["auc_crash"] + g["crash"])
+    score = (cur["vol_mae_log"] - r["vol_mae_log"]) / 0.01 + (r["auc_crash"] - cur["auc_crash"]) / 0.02
+    return {"no_worse": bool(no_worse), "better": bool(better), "score": float(score)}
+
+
+def run_arch_tuning(cfg: dict, tracker, stage: str, now: datetime | None = None) -> dict:
+    """stage = select：全部候选在选择期各跑一次；confirm：冠军与现行结构在确认期各跑一次。每段只能跑一次。"""
+    import json
+
+    f = path(cfg, "results") / "arch_tuning.json"
+    rec = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    if stage in rec:
+        raise RuntimeError(f"{stage} 阶段已经跑过（{f}），按预先登记的规则不能重跑")
+    if stage == "confirm" and "select" not in rec:
+        raise RuntimeError("先跑 select")
+    if stage == "confirm" and rec["select"].get("champion") is None:
+        raise RuntimeError("选择期没有候选通过，没有需要确认的冠军")
+    years = ARCH_STAGES[stage]
+    ds = build_dataset(cfg, now or calendar.now_ny())
+    tags = list(ARCH_CANDIDATES) if stage == "select" else list(dict.fromkeys(["现行", rec["select"]["champion"]]))
+    rows = []
+    for k, tag in enumerate(tags):
+        sub = SubTracker(tracker, k / len(tags), (k + 1) / len(tags))
+        suffix = f"[{tag}]"
+        c = _arch_cfg(cfg, ARCH_CANDIDATES[tag], years)
+        names = [MAIN_MODEL] + (["always_up"] if k == 0 else [])
+        t0 = time.time()
+        oofs = run_backtest(c, names, sub, ds, notes=f"网络结构调参 {stage} {tag}", suffix=suffix)
+        m = scorecard.score(oofs[MAIN_MODEL + suffix], ds.Y, cfg["strategy"]["cost_bps"])
+        rows.append({"tag": tag, "overrides": ARCH_CANDIDATES[tag], "seconds": round(time.time() - t0),
+                     **{key: (None if pd.isna(m[key]) else float(m[key])) for key in
+                        ("dir_hit_wk", "dir_hit_base_wk", "dir_pvalue", "auc_up_wk", "auc_up", "brier_skill",
+                         "vol_mae_log", "auc_crash", "n_wk")}})
+        tracker.message(f"{tag}：波动误差 {m['vol_mae_log']:.4f}，大跌 AUC {m['auc_crash']:.4f}，"
+                        f"Brier 技能 {m['brier_skill']:+.4f}，整周命中 {m['dir_hit_wk']:.1%}")
+    cur = next(r for r in rows if r["tag"] == "现行")
+    for r in rows:
+        r.update(_arch_verdict(r, cur))
+    out = {"years": list(years), "run_id": tracker.run_id, "rows": rows}
+    if stage == "select":  # 冠军：不变差且变好的候选里综合得分最高；没有就是 None
+        ok = [r for r in rows if r["tag"] != "现行" and r["no_worse"] and r["better"]]
+        out["champion"] = max(ok, key=lambda r: r["score"])["tag"] if ok else None
+    else:
+        champ = next(r for r in rows if r["tag"] == rec["select"]["champion"])
+        out["passed"] = bool(champ["no_worse"] and champ["better"])
+    rec[stage] = out
+    f.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
+def arch_tuning(cfg: dict) -> dict | None:
+    """前端用：读取网络结构调参的记录。"""
+    import json
+
+    f = path(cfg, "results") / "arch_tuning.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+
+
 def gate_tuning(cfg: dict) -> dict | None:
     """前端用：读取神经元开关调参的记录。"""
     import json
@@ -980,4 +1154,209 @@ def direction_study(cfg: dict) -> dict | None:
     import json
 
     f = path(cfg, "results") / "direction_study.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+
+
+# —— 自动挖因子与方向候选搜索（2026-12-11 预先登记，规则见 docs/DECISIONS.md）——
+
+def run_mining(cfg: dict, tracker, now: datetime | None = None) -> dict:
+    """挖因子：候选 → 只在挖掘期（标签在 mining.end 之前结束）筛选 → configs/mined_features.yaml。"""
+    from qqqnn.features import mining
+    from qqqnn.features.build import build_daily_features, load_panel
+    from qqqnn.targets import make_targets_daily
+
+    now = now or calendar.now_ny()
+    panel = load_panel(cfg)
+    days = panel["MAIN"].dropna().index
+    anchors = calendar.complete_trading_days(days, now)
+    Y = make_targets_daily(panel["TARGET"], anchors, calendar.target_ends(anchors), cfg["targets"]["crash_threshold"])
+    groups = [g for g in cfg["features"]["enabled_groups"] if g != "mined"]
+    existing = build_daily_features(panel, enabled_features(cfg, groups))
+    tracker.status(stage="挖因子：计算候选并在挖掘期筛选", progress=0.1)
+    res = mining.screen(cfg, panel, Y, existing, log=tracker.message)
+    out_dir = path(cfg, "results")
+    res["candidates"].to_csv(out_dir / "mining_candidates.csv", index=False, encoding="utf-8")
+    mining.save(res)
+    mining.register_mined()
+    picked = res["picked"][["name", "ic", "t", "p", "bh", "same_sign"]]
+    tracker.message("入选因子：\n" + picked.to_string(index=False))
+    return {"window": res["window"], "n_weeks": res["n_weeks"], "n_candidates": len(res["candidates"]),
+            "n_bh": int(res["candidates"]["bh"].sum()), "picked": picked.to_dict("records")}
+
+
+_ARCH_VARIANTS = {
+    "加宽": {"hidden": [64, 32]},
+    "加深": {"hidden": [64, 32, 16]},
+    "任务塔8": {"head_hidden": 8},
+    "线性旁路": {"skip": True},
+    "dropout0.1": {"dropout": 0.1},
+    "dropout0.3": {"dropout": 0.3},
+    "种子10": {"seeds": list(range(10))},
+    "方向权重2": {"loss_weights": {"up": 2.0, "crash": 0.5, "vol": 0.5}},
+    "方向权重3": {"loss_weights": {"up": 3.0, "crash": 0.5, "vol": 0.5}},
+    "无标签平滑": {"label_smoothing": 0.0},
+    "逐日头": {"n_path": 5},
+}
+NEW_GROUPS = ["mined", "crypto", "fx_risk", "liquidity"]
+DIR_CANDIDATES: dict[str, dict] = {
+    "现行": {"groups": [], "mlp": {}},
+    "+挖掘": {"groups": ["mined"], "mlp": {}},
+    "+加密": {"groups": ["crypto"], "mlp": {}},
+    "+风险汇率": {"groups": ["fx_risk"], "mlp": {}},
+    "+流动性": {"groups": ["liquidity"], "mlp": {}},
+    "+全部新组": {"groups": NEW_GROUPS, "mlp": {}},
+    **{k: {"groups": [], "mlp": v} for k, v in _ARCH_VARIANTS.items()},
+    **{f"+挖掘·{k}": {"groups": ["mined"], "mlp": v} for k, v in _ARCH_VARIANTS.items()},
+}
+DIR_STAGES = {"select": ("2013", "2018"), "confirm": ("2019", "2023")}
+DIR_RULES = {"min_cov": 0.15, "gain": 0.03, "p": 0.05, "tol_vol": 0.002, "tol_crash": 0.005}
+DIR_KEYS = ("dir_hit_wk", "dir_hit_base_wk", "dir_pvalue", "auc_up_wk", "cov_conf", "hit_conf", "hit_conf_base",
+            "conf_pvalue", "hit_policy", "vol_mae_log", "auc_crash", "brier_skill", "n_wk",
+            *[f"hit_h{k}" for k in range(1, 6)], *[f"base_h{k}" for k in range(1, 6)])
+
+
+def _stage_metrics(cfg: dict, oof: pd.DataFrame, Y: pd.DataFrame) -> dict:
+    out = {}
+    for stage, (a, b) in DIR_STAGES.items():
+        m = scorecard.score(scorecard.period_slice(oof, a, b), Y, cfg["strategy"]["cost_bps"])
+        out[stage] = {k: (None if k not in m or pd.isna(m[k]) else float(m[k])) for k in DIR_KEYS}
+    return out
+
+
+def _dir_search_file(cfg: dict) -> Path:
+    return path(cfg, "results") / "dir_search.json"
+
+
+def run_dir_search(cfg: dict, tracker, now: datetime | None = None, only: list[str] | None = None) -> dict:
+    """方向候选搜索：每个候选在 2013–2023 回测一次，分别在选段（2013–2018）和确认段（2019–2023）评分。
+
+    可断点续跑：已在 results/dir_search.json 里的候选跳过。冠军只按选段挑，确认段只用来验证（见 dir_verdict）。
+    每个候选的回测都写入 experiments.csv，并在 results/postmortem/ 写一份复盘。
+    """
+    import copy
+    import json
+
+    from qqqnn import review
+
+    f = _dir_search_file(cfg)
+    rec = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"rows": {}}
+    base_groups = [g for g in cfg["features"]["enabled_groups"] if g not in NEW_GROUPS]
+    ds = build_dataset(cfg, now or calendar.now_ny(), base_groups + NEW_GROUPS)
+    pm_dir = path(cfg, "results") / "postmortem"
+    pm_dir.mkdir(parents=True, exist_ok=True)
+    oof_dir = path(cfg, "results") / "dir_search_oof"  # 不入库（results/ 下除 experiments.csv、live/ 外都被忽略）
+    oof_dir.mkdir(parents=True, exist_ok=True)
+    tags = [t for t in (only or list(DIR_CANDIDATES)) if t not in rec["rows"]]
+    jobs = (["_gbm"] if "_gbm" not in rec["rows"] else []) + tags
+    for k, tag in enumerate(jobs):
+        sub = SubTracker(tracker, k / len(jobs), (k + 1) / len(jobs))
+        t0 = time.time()
+        c = copy.deepcopy(cfg)
+        if tag == "_gbm":  # 方向概率与 gbm 平均的事后组合要用；同时跑永远猜涨做对照
+            spec, cols, names, suffix = {"groups": [], "mlp": {}}, enabled_features(cfg, base_groups), ["gbm", "always_up"], "[dir]"
+        else:
+            spec = DIR_CANDIDATES[tag]
+            c["models"]["mlp"].update(copy.deepcopy(spec["mlp"]))
+            cols = enabled_features(cfg, base_groups + spec["groups"])
+            names, suffix = [MAIN_MODEL], f"[dir:{tag}]"
+        ds_v = replace(ds, X=ds.X[cols], X_pred=ds.X_pred[cols],
+                       extra={a: (Xa[cols], Ya) for a, (Xa, Ya) in ds.extra.items()})
+        try:
+            oofs = run_backtest(c, names, sub, ds_v, notes=f"方向候选搜索 {tag}", suffix=suffix)
+        except Exception as e:  # 单个候选失败不影响其余候选；记录下来，早上复盘
+            tracker.message(f"{tag} 失败：{e!r}")
+            rec["rows"][tag] = {"error": repr(e)}
+            f.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+            continue
+        for name, oof in oofs.items():
+            key = tag if name == MAIN_MODEL + suffix else name.split("[")[0]
+            oof.to_parquet(oof_dir / f"{key}.parquet")
+            row = {"spec": spec, "seconds": round(time.time() - t0), **_stage_metrics(cfg, oof, ds.Y)}
+            rec["rows"][key if tag == "_gbm" else tag] = row
+            (pm_dir / f"dir_{key}.md").write_text(
+                review.backtest_postmortem(oof, ds.Y, ds.X, f"方向候选 {key}（{tracker.run_id}）"), encoding="utf-8")
+        if tag == "_gbm":
+            rec["rows"]["_gbm"] = {"done": True}
+        s = rec["rows"].get(tag, {}).get("select", {})
+        tracker.message(f"{tag}：选段 出手 {s.get('cov_conf') or 0:.0%} 命中 {s.get('hit_conf') or float('nan'):.1%}"
+                        f"（永远猜涨 {s.get('hit_conf_base') or float('nan'):.1%}），整周 {s.get('dir_hit_wk') or float('nan'):.1%}")
+        f.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    rec["verdict"] = dir_verdict(cfg, rec, ds.Y)
+    f.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    return rec["verdict"]
+
+
+def _blend_rows(cfg: dict, rec: dict, Y: pd.DataFrame, champion: str, ranked: list[str]) -> dict:
+    """事后组合（不重新训练）：冠军与 gbm 的方向概率平均、选段前 3 名的平均。"""
+    oof_dir = path(cfg, "results") / "dir_search_oof"
+    rows = {}
+
+    def load(t: str) -> pd.DataFrame | None:
+        p = oof_dir / f"{t}.parquet"
+        return pd.read_parquet(p) if p.exists() else None
+
+    base = load(champion)
+    combos = {}
+    g = load("gbm")
+    if base is not None and g is not None:
+        combos[f"{champion}+gbm"] = [base, g]
+    top = [o for o in (load(t) for t in ranked[:3]) if o is not None]
+    if len(top) == 3:
+        combos["前3平均"] = top
+    for name, parts in combos.items():
+        o = parts[0].drop(columns=["call", "conf_hi", "conf_lo"], errors="ignore").copy()
+        o["p_up"] = np.mean([p["p_up"].reindex(o.index) for p in parts], axis=0)
+        o = scorecard.add_calls(o, Y, cfg["confidence"])
+        rows[name] = {"spec": {"blend": name}, **_stage_metrics(cfg, o, Y)}
+    return rows
+
+
+def dir_verdict(cfg: dict, rec: dict, Y: pd.DataFrame) -> dict:
+    """预先登记的判定。选段：出手 ≥ 15%，波动、大跌不比现行差超过容差；按「出手命中 − 永远猜涨」挑冠军。
+    确认段：冠军「出手命中 − 永远猜涨」≥ 3pp 且 p < 0.05，整套规则命中率 ≥ 永远猜涨，波动、大跌不比现行差超过容差。
+    """
+    r = DIR_RULES
+    rows = {t: v for t, v in rec["rows"].items() if "select" in v and not t.startswith("_")}
+    cur = rows.get("现行")
+    if cur is None:
+        return {"champion": None, "reason": "现行候选还没跑完"}
+
+    def edge(v: dict, st: str) -> float:
+        m = v[st]
+        return (m["hit_conf"] - m["hit_conf_base"]) if m.get("hit_conf") is not None else -1.0
+
+    def ok_select(v: dict) -> bool:
+        m, c = v["select"], cur["select"]
+        return ((m.get("cov_conf") or 0) >= r["min_cov"] and m["vol_mae_log"] <= c["vol_mae_log"] + r["tol_vol"]
+                and m["auc_crash"] >= c["auc_crash"] - r["tol_crash"])
+
+    ranked = sorted((t for t in rows if t in DIR_CANDIDATES and ok_select(rows[t])), key=lambda t: edge(rows[t], "select"),
+                    reverse=True)
+    if not ranked:
+        return {"champion": None, "reason": "选段没有候选满足出手比例与容差"}
+    blends = _blend_rows(cfg, rec, Y, ranked[0], ranked)
+    rec["rows"].update(blends)
+    for t, v in blends.items():
+        if ok_select(v) and edge(v, "select") > edge(rows[ranked[0]], "select"):
+            ranked.insert(0, t)
+            rows[t] = v
+    champ = ranked[0]
+    m, c = rows[champ]["confirm"], cur["confirm"]
+    checks = {
+        "出手命中比永远猜涨高 3pp": edge(rows[champ], "confirm") >= r["gain"],
+        "p < 0.05": (m.get("conf_pvalue") or 1.0) < r["p"],
+        "整套规则命中 ≥ 永远猜涨": (m.get("hit_policy") or 0) >= (m.get("dir_hit_base_wk") or 1),
+        "波动不变差": m["vol_mae_log"] <= c["vol_mae_log"] + r["tol_vol"],
+        "大跌 AUC 不变差": m["auc_crash"] >= c["auc_crash"] - r["tol_crash"],
+    }
+    return {"champion": champ, "ranked_select": ranked[:10], "confirm": m, "checks": checks,
+            "passed": bool(all(checks.values())),
+            "target_63_68": bool(m.get("hit_conf") is not None and m["hit_conf"] >= 0.63)}
+
+
+def dir_search(cfg: dict) -> dict | None:
+    """前端用：读取方向候选搜索的记录。"""
+    import json
+
+    f = _dir_search_file(cfg)
     return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None

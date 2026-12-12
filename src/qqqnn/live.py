@@ -28,6 +28,8 @@ def day_dir(cfg: dict, day: pd.Timestamp) -> Path:
 def list_days(cfg: dict) -> list[pd.Timestamp]:
     """所有已存档的预测日，按时间先后。"""
     d = path(cfg, "results") / "live"
+    if not d.exists():  # 全新克隆还没有任何存档（git 不保存空目录）
+        return []
     return sorted(pd.Timestamp(p.name) for p in d.iterdir() if (p / "prediction.json").exists())
 
 
@@ -58,6 +60,66 @@ def same_target(cfg: dict, day: pd.Timestamp) -> list[pd.Timestamp]:
     """和 day 预测同一个目标日的所有预测日（同一个自然周里每天的预测），按时间先后。"""
     target = load_day(cfg, day)["prediction"]["target"]
     return [d for d in list_days(cfg) if load_day(cfg, d)["prediction"]["target"] == target]
+
+
+# —— 事后补算：当时没跑的日子按当时的规则补出来，单独存放，不参与实盘复盘和成绩 ——
+
+def backfill_dir(cfg: dict, day: pd.Timestamp) -> Path:
+    return path(cfg, "results") / "backfill" / str(pd.Timestamp(day).date())
+
+
+def backfill_exists(cfg: dict, day: pd.Timestamp) -> bool:
+    return (backfill_dir(cfg, day) / "prediction.json").exists()
+
+
+def save_backfill(cfg: dict, day: pd.Timestamp, prediction: dict, fan: dict) -> Path:
+    """和实盘存档一样写一次、不覆盖。"""
+    d = backfill_dir(cfg, day)
+    if (d / "prediction.json").exists():
+        raise ArchiveExistsError(f"{d.name} 的补算已存在，不覆盖")
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "prediction.json").write_text(json.dumps(prediction, ensure_ascii=False, indent=2), encoding="utf-8")
+    (d / "fan.json").write_text(json.dumps(fan, ensure_ascii=False), encoding="utf-8")
+    return d
+
+
+def backfill_same_target(cfg: dict, target: str) -> list[tuple[pd.Timestamp, dict]]:
+    """目标日相同的补算预测：[(预测日, fan)]，按时间先后。"""
+    root = path(cfg, "results") / "backfill"
+    if not root.exists():
+        return []
+    out = []
+    for d in sorted(root.iterdir()):
+        f = d / "prediction.json"
+        if f.exists() and json.loads(f.read_text(encoding="utf-8"))["target"] == target:
+            out.append((pd.Timestamp(d.name), json.loads((d / "fan.json").read_text(encoding="utf-8"))))
+    return out
+
+
+def week_view(cfg: dict, day: pd.Timestamp) -> dict:
+    """预测日所在的目标周（周一到最后一个交易日）：前端画整周用。
+
+    times：整周每根 5 分钟 K 线的起始时间；days：每个交易日一项，已收盘的给实际涨跌（相对前一天收盘），
+    还没到的给逐日预测的上涨概率（相对预测日收盘，没有逐日头的旧存档为 None）。
+    """
+    from qqqnn.data import calendar, store
+
+    p = load_day(cfg, day)["prediction"]
+    cutoff, target = pd.Timestamp(p["cutoff"]), pd.Timestamp(p["target"])
+    week = calendar.trading_days_of_week(calendar.week_start(target))
+    times = [t for d in week for t in calendar.session_slots(d)]
+    daily = store.load(cfg, "yahoo", cfg["target"]["symbol"])
+    close = daily["Adj Close"] if daily is not None else pd.Series(dtype=float)
+    path_p = {pd.Timestamp(x["day"]): x["p_up"] for x in p.get("path") or []}
+    days = []
+    for d in week:
+        if d <= cutoff:
+            prev = close.loc[close.index < d]
+            ret = float(close.loc[d] / prev.iloc[-1] - 1) if d in close.index and len(prev) else None
+            days.append({"day": str(d.date()), "past": True, "actual_return": ret})
+        else:
+            days.append({"day": str(d.date()), "past": False, "p_up": path_p.get(d)})
+    return {"times": [str(t) for t in times], "days": days}
 
 
 def intraday_coverage(fan: dict, bars: pd.DataFrame) -> dict:
@@ -105,8 +167,29 @@ def review_day(cfg: dict, day: pd.Timestamp, daily_adj: pd.Series, bars: pd.Data
         review.update(scenario_main=sc["main"], in_scenario_band=m["final_q25"] <= close <= m["final_q75"])
     if bars is not None:
         review["intraday"] = intraday_coverage(w["fan"], bars)
+    path_days = p.get("path") or []
+    if path_days:  # 逐日走向：每个已收盘的日子是否猜对（相对预测日收盘）
+        review["path"] = [{**x, "actual_up": bool(daily_adj.loc[pd.Timestamp(x["day"])] > daily_adj.loc[cutoff]),
+                           "hit": bool((x["p_up"] > 0.5) == (daily_adj.loc[pd.Timestamp(x["day"])] > daily_adj.loc[cutoff]))}
+                          for x in path_days if pd.Timestamp(x["day"]) in daily_adj.index]
+    from qqqnn.review import live_postmortem
+
+    pm = live_postmortem(p, review)
+    if pm:
+        review["postmortem"] = pm
     (d / "review.json").write_text(json.dumps(review, ensure_ascii=False, indent=2), encoding="utf-8")
     return review
+
+
+def week_reviews(cfg: dict) -> list[dict]:
+    """已复盘的整周预测（周五收盘 → 下周五，h = 5），按时间先后：漂移报警用。"""
+    out = []
+    for day in list_days(cfg):
+        w = load_day(cfg, day)
+        if w["review"] and w["prediction"].get("h") == 5:
+            out.append({"day": w["prediction"]["day"], "p_up": w["prediction"]["p_up"],
+                        "actual_return": w["review"]["actual_return"]})
+    return out
 
 
 def live_records(cfg: dict) -> pd.DataFrame:

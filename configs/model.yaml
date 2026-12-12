@@ -24,6 +24,8 @@ mlp:
   seeds: [0, 1, 2, 3, 4]
   label_smoothing: 0.05
   loss_weights: {up: 1.0, crash: 0.5, vol: 0.5}
+  # 逐日走向：额外 5 个输出头（第 1..5 个交易日收盘相对今天是否上涨），2026-12-11 加入，见 DECISIONS.md
+  n_path: 5
   # 自动调节神经元占比（mlp_gated 会强制打开 input/hidden）：
   # 输入闸门 g=sigmoid(a) 与隐藏层缩放 γ 都带 L1 惩罚；训练后 |γ| < 阈值×本层最大值 的神经元被剪掉
   gates: {input: false, hidden: false, l1_input: 0.05, l1_hidden: 0.05, prune_threshold: 0.1, lr: 0.01}

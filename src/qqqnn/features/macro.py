@@ -61,14 +61,14 @@ def _event_in_window(idx: pd.DatetimeIndex, days: set[pd.Timestamp]) -> pd.Serie
     return pd.Series(has.astype(float), index=idx)
 
 
-@feature("fomc_next_week", ["QQQ"], "目标期内是否有 FOMC 议息决议（日程提前公布）")
+@feature("fomc_next_week", ["MAIN"], "目标期内是否有 FOMC 议息决议（日程提前公布）")
 def _(p):
-    return _event_in_window(p["QQQ"].index, calendar.fomc_days())
+    return _event_in_window(p["MAIN"].index, calendar.fomc_days())
 
 
-@feature("cpi_next_week", ["QQQ"], "目标期内是否有 CPI 发布（日程提前公布）")
+@feature("cpi_next_week", ["MAIN"], "目标期内是否有 CPI 发布（日程提前公布）")
 def _(p):
-    return _event_in_window(p["QQQ"].index, calendar.cpi_days())
+    return _event_in_window(p["MAIN"].index, calendar.cpi_days())
 
 
 # —— 日历（日程提前已知）——
@@ -88,26 +88,41 @@ def _month_end_days() -> set[pd.Timestamp]:
     return set(cal[:-1][cal[:-1].month != cal[1:].month])
 
 
-@feature("opex_next_week", ["QQQ"], "目标期内是否有月度期权到期日（每月第三个周五）")
+@feature("opex_next_week", ["MAIN"], "目标期内是否有月度期权到期日（每月第三个周五）")
 def _(p):
-    return _event_in_window(p["QQQ"].index, _opex_days())
+    return _event_in_window(p["MAIN"].index, _opex_days())
 
 
-@feature("month_end_next_week", ["QQQ"], "目标期内是否包含月末最后一个交易日")
+@feature("month_end_next_week", ["MAIN"], "目标期内是否包含月末最后一个交易日")
 def _(p):
-    return _event_in_window(p["QQQ"].index, _month_end_days())
+    return _event_in_window(p["MAIN"].index, _month_end_days())
 
 
-@feature("short_week_next", ["QQQ"], "目标日所在的那一周是否因休市少于 5 个交易日")
+@feature("short_week_next", ["MAIN"], "目标日所在的那一周是否因休市少于 5 个交易日")
 def _(p):
-    idx = p["QQQ"].index
+    idx = p["MAIN"].index
     cal = calendar.rule_trading_days()
     n = pd.Series(1, index=cal).groupby(cal.to_period("W-FRI")).sum()
     ends = pd.DatetimeIndex(calendar.target_ends(idx))
     return pd.Series((n.reindex(ends.to_period("W-FRI")).to_numpy() < 5).astype(float), index=idx)
 
 
-@feature("days_left", ["QQQ"], "目标期还剩几个交易日（周五预测下一整周 = 5，周四预测到周五 = 1）")
+@feature("days_left", ["MAIN"], "目标期还剩几个交易日（周五预测下一整周 = 5，周四预测到周五 = 1）")
 def _(p):
-    idx = p["QQQ"].index
+    idx = p["MAIN"].index
     return calendar.days_in_window(idx, calendar.target_ends(idx))
+
+
+# —— 候选组 liquidity：美联储净流动性 = 总资产 − TGA − 隔夜逆回购（单位统一为百万美元）——
+def _net_liquidity(p):
+    return p["WALCL"] - p["WTREGEN"] - 1000 * p["RRPONTSYD"].fillna(0)
+
+
+@feature("net_liq_chg_4w", ["WALCL", "WTREGEN", "RRPONTSYD"], "美联储净流动性 4 周对数变化")
+def _(p):
+    return np.log(_net_liquidity(p)).diff(20)
+
+
+@feature("net_liq_chg_12w", ["WALCL", "WTREGEN", "RRPONTSYD"], "美联储净流动性 12 周对数变化")
+def _(p):
+    return np.log(_net_liquidity(p)).diff(60)

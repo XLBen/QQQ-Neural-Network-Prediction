@@ -12,7 +12,8 @@ from qqqnn.features.registry import feature, log_ret, rel_ret, rolling_z
 W = 5  # 一周 5 个交易日
 
 
-# —— 目标资产自身（TARGET：预测 QQQ 时就是 QQQ；多资产联合训练时换成各自的资产）——
+# —— 目标资产自身（TARGET：预测目标资产时就是它；多资产联合训练时换成各自的资产）——
+# MAIN 永远是目标资产本身（configs/base.yaml 的 target.symbol），不随多资产训练替换。
 
 @feature("own_ret_1w", ["TARGET"], "目标资产过去 1 周对数收益")
 def _(p):
@@ -56,18 +57,18 @@ def _(p):
     return np.log(p["^VIX"] / p["^VIX3M"])
 
 
-@feature("vrp", ["^VIX", "QQQ"], "波动率风险溢价：隐含波动（周化）相对已实现波动的对数比")
+@feature("vrp", ["^VIX", "MAIN"], "波动率风险溢价：隐含波动（周化）相对已实现波动的对数比")
 def _(p):
     implied_w = p["^VIX"] / 100 / np.sqrt(52)
-    realized_w = log_ret(p["QQQ"], 1).rolling(4 * W).std() * np.sqrt(W)
+    realized_w = log_ret(p["MAIN"], 1).rolling(4 * W).std() * np.sqrt(W)
     return np.log(implied_w / realized_w)
 
 
 # —— 领先板块与市场宽度 ——
 
-@feature("smh_vs_qqq_4w", ["SMH", "QQQ"], "半导体相对纳指 100 的 4 周超额收益")
+@feature("smh_vs_qqq_4w", ["SMH", "MAIN"], "半导体相对纳指 100 的 4 周超额收益")
 def _(p):
-    return rel_ret(p["SMH"], p["QQQ"], 4 * W)
+    return rel_ret(p["SMH"], p["MAIN"], 4 * W)
 
 
 @feature("rsp_vs_spy_12w", ["RSP", "SPY"], "等权重相对市值加权标普的 12 周超额收益（市场宽度）")
@@ -110,6 +111,43 @@ def _(p):
 @feature("copper_gold_4w", ["HG=F", "GC=F"], "铜金比 4 周变化（经济预期）")
 def _(p):
     return rel_ret(p["HG=F"], p["GC=F"], 4 * W)
+
+
+# —— 候选组 fx_risk：风险汇率 ——
+@feature("audjpy_ret_1w", ["AUDJPY=X"], "澳元兑日元 1 周对数收益（风险开关：套息平仓时急跌）")
+def _(p):
+    return log_ret(p["AUDJPY=X"], W)
+
+
+@feature("audjpy_ret_4w", ["AUDJPY=X"], "澳元兑日元 4 周对数收益")
+def _(p):
+    return log_ret(p["AUDJPY=X"], 4 * W)
+
+
+@feature("asia_fx_4w", ["KRW=X", "TWD=X"], "美元兑韩元、新台币 4 周对数收益的平均（上升 = 亚洲货币走弱、外资流出）")
+def _(p):
+    return (log_ret(p["KRW=X"], 4 * W) + log_ret(p["TWD=X"], 4 * W)) / 2
+
+
+# —— 候选组 crypto：加密资产与稳定币（2014 年以前没有，训练时按训练集中位数填补）——
+@feature("btc_ret_1w", ["BTC-USD"], "比特币最近 5 个交易日的对数收益（含周末）")
+def _(p):
+    return log_ret(p["BTC-USD"], W)
+
+
+@feature("btc_ret_4w", ["BTC-USD"], "比特币 4 周对数收益")
+def _(p):
+    return log_ret(p["BTC-USD"], 4 * W)
+
+
+@feature("eth_vs_btc_4w", ["ETH-USD", "BTC-USD"], "以太坊相对比特币 4 周超额收益（风险偏好更强的一端）")
+def _(p):
+    return rel_ret(p["ETH-USD"], p["BTC-USD"], 4 * W)
+
+
+@feature("stablecoin_chg_4w", ["STABLECOIN_MCAP"], "稳定币总市值 4 周对数变化（场外资金进出）")
+def _(p):
+    return log_ret(p["STABLECOIN_MCAP"], 4 * W)
 
 
 
@@ -246,20 +284,20 @@ def _(p):
 
 
 def _rv5_day(p):
-    return p["QQQ:RV5"] + _overnight2(p, "QQQ:Close", "QQQ:Open")
+    return p["MAIN:RV5"] + _overnight2(p, "MAIN:Close", "MAIN:Open")
 
 
-@feature("qqq_rv5_1d", ["QQQ:RV5", "QQQ:Open", "QQQ:Close"],
+@feature("qqq_rv5_1d", ["MAIN:RV5", "MAIN:Open", "MAIN:Close"],
          "QQQ 最近 1 天的 5 分钟已实现波动（+ 隔夜跳空），周化取对数；2016 年起才有")
 def _(p):
     return _har(_rv5_day(p), 1)
 
 
-@feature("qqq_rv5_1w", ["QQQ:RV5", "QQQ:Open", "QQQ:Close"], "QQQ 最近 5 天的 5 分钟已实现波动，周化取对数")
+@feature("qqq_rv5_1w", ["MAIN:RV5", "MAIN:Open", "MAIN:Close"], "QQQ 最近 5 天的 5 分钟已实现波动，周化取对数")
 def _(p):
     return _har(_rv5_day(p), W)
 
 
-@feature("qqq_rv5_1m", ["QQQ:RV5", "QQQ:Open", "QQQ:Close"], "QQQ 最近 22 天的 5 分钟已实现波动，周化取对数")
+@feature("qqq_rv5_1m", ["MAIN:RV5", "MAIN:Open", "MAIN:Close"], "QQQ 最近 22 天的 5 分钟已实现波动，周化取对数")
 def _(p):
     return _har(_rv5_day(p), 22)

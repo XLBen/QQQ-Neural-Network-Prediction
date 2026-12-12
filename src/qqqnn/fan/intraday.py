@@ -8,14 +8,16 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-N_SLOTS = 78  # 09:30 到 15:55，每 5 分钟一根
+from qqqnn.data import calendar
+
+N_SLOTS = calendar.N_SLOTS  # 一个完整交易日的 K 线根数（由 configs/base.yaml 的 market 推出）
 
 
 def bar_returns(bars: pd.DataFrame, cutoff: pd.Timestamp) -> pd.DataFrame:
-    """完整交易日（78 根）的 5 分钟对数收益，列：day, slot, r。第一根用开盘价，隔夜跳空另算。"""
+    """完整交易日（N_SLOTS 根）的 K 线对数收益，列：day, slot, r。第一根用开盘价，隔夜跳空另算。"""
     bars = bars[bars.index.normalize() <= cutoff]
     t = bars.index
-    slot = ((t.hour * 60 + t.minute) - 570) // 5
+    slot = calendar.slot_of(t)
     df = pd.DataFrame({"day": t.normalize(), "slot": slot, "o": bars["Open"], "c": bars["Close"]})
     full = df.groupby("day")["slot"].transform("size") == N_SLOTS  # 只用完整交易日
     df = df[full].copy()
@@ -49,8 +51,9 @@ def overnight_share(daily: pd.DataFrame, cutoff: pd.Timestamp, years: int) -> fl
     return float(np.clip((gap**2).mean() / (total**2).mean(), 0.05, 0.6))
 
 
-def fomc_multiplier(bars: pd.DataFrame, cutoff: pd.Timestamp, fomc: set, first_slot: int = 54,
-                    last_slot: int = 66, fallback: float = 3.0, min_events: int = 16) -> tuple[float, int]:
+def fomc_multiplier(bars: pd.DataFrame, cutoff: pd.Timestamp, fomc: set, fallback: float, min_events: int,
+                    first_slot: int = calendar.FOMC_SLOTS[0],
+                    last_slot: int = calendar.FOMC_SLOTS[1]) -> tuple[float, int]:
     """FOMC 决议日 14:00–15:00 的方差，相对普通交易日同一时段方差的倍数（用全部可得历史）。
 
     返回 (倍数, 使用的 FOMC 日数)。样本不足时返回 fallback。
@@ -85,7 +88,8 @@ def gap_multiplier(daily: pd.DataFrame, cutoff: pd.Timestamp, event_days: set, f
 # —— 平均收益的时间分布（让中线带上历史上验证过的日内规律）——
 # 每个成分都做收缩：均值 × max(0, 1 − 1/t²)；前后两半历史符号不一致的直接归零，所以不显著的规律不会画进图里。
 
-BUCKETS = {"open30": (0, 6), "mid": (6, 72), "close30": (72, 78)}
+_E = calendar.EDGE_SLOTS
+BUCKETS = {"open30": (0, _E), "mid": (_E, N_SLOTS - _E), "close30": (N_SLOTS - _E, N_SLOTS)}
 
 
 def _shrunk(x: pd.Series, center: float = 0.0) -> dict:
@@ -120,7 +124,7 @@ def drift_profile(bars: pd.DataFrame | None, daily: pd.DataFrame, cutoff: pd.Tim
         r = bar_returns(bars, cutoff)
         out["buckets"] = {k: _shrunk(r[(r["slot"] >= lo) & (r["slot"] < hi)].groupby("day")["r"].sum())
                           for k, (lo, hi) in BUCKETS.items()}
-        pre = r[r["slot"] < 54].groupby("day")["r"].sum()
+        pre = r[r["slot"] < calendar.FOMC_SLOTS[0]].groupby("day")["r"].sum()
         out["fomc_pre"] = _shrunk(pre[pre.index.isin(fomc)], float(pre[~pre.index.isin(fomc)].mean()))
     else:  # 没有 5 分钟数据：盘中只用日线的总均值，平均摊开
         out["buckets"] = {"mid": _shrunk(intra)}

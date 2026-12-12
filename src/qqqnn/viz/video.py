@@ -30,10 +30,9 @@ from matplotlib import font_manager  # noqa: E402
 from matplotlib.collections import LineCollection  # noqa: E402
 from matplotlib.patches import Rectangle  # noqa: E402
 
+from qqqnn.config import load_config  # noqa: E402
 from qqqnn.features.labels import FEATURE_LABELS  # noqa: E402
 
-FONT_FILES = ["C:/Windows/Fonts/msyh.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/PingFang.ttc",
-              "/System/Library/Fonts/STHeiti Medium.ttc"]
 BG, FG, MUTED = "#0E1117", "#E6E6E6", "#8A8F98"
 POS, NEG, UP, DOWN, BAND, PRICE = "#4C9BE8", "#E8574C", "#2CA02C", "#D62728", "#4C78A8", "#F0A202"
 
@@ -66,15 +65,29 @@ LAYOUTS = {
 }
 
 
-def ffmpeg_path() -> str:
-    exe = shutil.which("ffmpeg") or ("/opt/homebrew/bin/ffmpeg" if Path("/opt/homebrew/bin/ffmpeg").exists() else None)
+def _tools(cfg: dict | None = None) -> dict:
+    """外部工具与字体的位置（configs/base.yaml 的 tools）。"""
+    return (cfg or load_config()).get("tools", {})
+
+
+def ffmpeg_path(cfg: dict | None = None) -> str:
+    """依次找：tools.ffmpeg → PATH → tools.ffmpeg_candidates。"""
+    t = _tools(cfg)
+    cands = [t.get("ffmpeg"), shutil.which("ffmpeg"), *t.get("ffmpeg_candidates", [])]
+    exe = next((c for c in cands if c and Path(c).exists()), None)
     if exe is None:
-        raise RuntimeError("找不到 ffmpeg：请先安装（macOS：brew install ffmpeg）")
+        raise RuntimeError("找不到 ffmpeg：请安装并加入 PATH，或在 configs/base.yaml 的 tools.ffmpeg 填写路径")
     return exe
 
 
-def _font() -> str:
-    for f in FONT_FILES:
+def ffprobe_path(cfg: dict | None = None) -> str:
+    """与 ffmpeg 同目录的 ffprobe（只替换文件名，目录名里含 ffmpeg 也不受影响）。"""
+    p = Path(ffmpeg_path(cfg))
+    return str(p.with_name(p.name.replace("ffmpeg", "ffprobe")))
+
+
+def _font(cfg: dict | None = None) -> str:
+    for f in _tools(cfg).get("cjk_fonts", []):
         if Path(f).exists():
             font_manager.fontManager.addfont(f)
             return font_manager.FontProperties(fname=f).get_name()

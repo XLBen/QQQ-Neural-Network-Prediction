@@ -13,8 +13,6 @@ import pandas as pd
 
 from qqqnn.fan.simulate import drift
 
-ALPHA_MIN, ALPHA_MAX = 0.02, 0.6
-
 
 def band(p_up: float, sigma: float, alpha: float, M_sorted: np.ndarray, kappa: float = 1.0):
     """周度对数收益的 (α/2, 1−α/2) 区间。"""
@@ -25,7 +23,8 @@ def band(p_up: float, sigma: float, alpha: float, M_sorted: np.ndarray, kappa: f
 
 
 def run_aci(records: pd.DataFrame, target: float, gamma: float, M: np.ndarray,
-            alpha0: float | None = None) -> pd.DataFrame:
+            bounds: tuple[float, float], alpha0: float | None = None) -> pd.DataFrame:
+    """bounds：α 的上下限（configs/base.yaml 的 fan.aci_alpha_bounds）。"""
     """records：按时间排序，含 p_up、vol（σ）、actual（实际周度对数收益）。返回每周的 α 轨迹。"""
     a_target = 1 - target
     alpha = a_target if alpha0 is None else alpha0
@@ -36,7 +35,7 @@ def run_aci(records: pd.DataFrame, target: float, gamma: float, M: np.ndarray,
         raw_lo, raw_hi = band(r["p_up"], r["vol"], a_target, M)
         rows.append({"anchor": idx, "alpha": alpha, "lo": lo, "hi": hi, "actual": r["actual"],
                      "miss": err, "raw_miss": float(not (raw_lo <= r["actual"] <= raw_hi))})
-        alpha = float(np.clip(alpha + gamma * (a_target - err), ALPHA_MIN, ALPHA_MAX))
+        alpha = float(np.clip(alpha + gamma * (a_target - err), *bounds))
     out = pd.DataFrame(rows).set_index("anchor")
     out.attrs["next_alpha"] = alpha
     return out
