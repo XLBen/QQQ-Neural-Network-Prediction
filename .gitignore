@@ -17,3 +17,6 @@ __pycache__/
 results/videos/
 results/models/
 results/*.log
+results/dir_search_oof/
+/results/v2/
+/results/rollback/

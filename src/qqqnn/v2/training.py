@@ -1,0 +1,149 @@
+"""B1 岭回归；M1/M2 仅学习时序样本外方差的乘法修正。"""
+
+import numpy as np
+import pandas as pd
+
+from .contracts import require_training
+from .splits import before, inner_blocks, split, weights
+
+
+def qlike(actual, predicted):
+    a, b = np.asarray(actual, float), np.asarray(predicted, float)
+    if not np.all(np.isfinite(a) & np.isfinite(b) & (a > 0) & (b > 0)):
+        raise ValueError("方差必须有限且为正")
+    ratio = a / b
+    return ratio - np.log(ratio) - 1
+
+
+def _har(rows, cfg):
+    require_training(cfg)
+    x = np.stack(rows.har)
+    w = weights(rows)
+    y = np.log((rows.variance / rows.h).to_numpy())
+    center = np.average(x, axis=0, weights=w)
+    scale = np.sqrt(np.average((x - center) ** 2, axis=0, weights=w)).clip(1e-8)
+    z = (x - center) / scale
+    intercept = float(np.average(y, weights=w))
+    coef = np.linalg.solve(
+        (z.T * w) @ z + cfg["ridge"] * np.eye(z.shape[1]), (z.T * w) @ (y - intercept)
+    )
+    smear = np.average(np.exp(y - intercept - z @ coef), weights=w)
+    return dict(
+        center=center.tolist(),
+        scale=scale.tolist(),
+        coef=coef.tolist(),
+        intercept=float(intercept + np.log(smear)),
+    )
+
+
+def har_predict(model, rows):
+    z = (np.stack(rows.har) - model["center"]) / model["scale"]
+    return rows.h.to_numpy() * np.exp(z @ model["coef"] + model["intercept"])
+
+
+def _inputs(rows, transform):
+    x = np.column_stack([np.stack(rows.har), np.stack(rows.extra)])
+    if "basis" in transform:
+        pc = (np.stack(rows.curve) - transform["mean"]) @ np.array(transform["basis"]).T
+        x = np.column_stack([x, pc])
+    return x
+
+
+def _train_net(rows, valid, variant, cfg, epochs):
+    require_training(cfg)
+    import torch
+    from torch import nn
+
+    torch.manual_seed(cfg["seed"])
+    transform = {}
+    if variant == "M2":
+        curves = np.stack(rows.curve)
+        mean = curves.mean(axis=0)
+        _, _, basis = np.linalg.svd(curves - mean, full_matrices=False)
+        transform.update(mean=mean.tolist(), basis=basis[: cfg["components"]].tolist())
+    x = _inputs(rows, transform)
+    transform.update(center=x.mean(0).tolist(), scale=x.std(0).clip(1e-8).tolist())
+
+    def tensors(group):
+        arr = (_inputs(group, transform) - transform["center"]) / transform["scale"]
+        return [
+            torch.as_tensor(a, dtype=torch.float32)
+            for a in (
+                arr,
+                np.log(group.variance.to_numpy() / group.offset.to_numpy()),
+                weights(group),
+            )
+        ]
+
+    a, b = cfg["widths"]
+    net = nn.Sequential(
+        nn.Linear(x.shape[1], a), nn.SiLU(), nn.Linear(a, b), nn.SiLU(), nn.Linear(b, 1)
+    )
+    nn.init.zeros_(net[-1].weight)
+    nn.init.zeros_(net[-1].bias)
+    opt = torch.optim.Adam(net.parameters(), lr=cfg["learning_rate"])
+
+    def loss(inputs, target, w):
+        u = target - net(inputs).flatten()
+        return (w * (torch.expm1(u) - u)).sum() / w.sum()
+
+    train = tensors(rows)
+    val = tensors(valid) if valid is not None else None
+    best, chosen = float("inf"), epochs
+    for epoch in range(1, epochs + 1):
+        for i in range(0, len(rows), cfg["batch"]):
+            opt.zero_grad()
+            objective = loss(*(v[i : i + cfg["batch"]] for v in train))
+            if not torch.isfinite(objective):
+                raise ValueError("损失非有限")
+            objective.backward()
+            opt.step()
+        if val is not None:
+            with torch.no_grad():
+                score = float(loss(*val))
+                if score < best:
+                    best, chosen = score, epoch
+    layers = [
+        (m.weight.detach().tolist(), m.bias.detach().tolist())
+        for m in net
+        if isinstance(m, nn.Linear)
+    ]
+    return dict(transform=transform, layers=layers), chosen
+
+
+def _offsets(rows, cfg):
+    blocks = [
+        block.assign(offset=har_predict(_har(past, cfg), block))
+        for past, block in inner_blocks(rows, cfg)
+    ]
+    if not blocks:
+        raise ValueError("内层前推无样本，需更多预热周")
+    return pd.concat(blocks).sort_values("cutoff")
+
+
+def fit(rows, cutoff, cfg, variant):
+    require_training(cfg)
+    if variant not in ("B1", "M1", "M2"):
+        raise ValueError(variant)
+    train, val = split(rows, cutoff, cfg)
+    full = before(rows, cutoff, cfg)
+    model = dict(variant=variant, har=_har(full, cfg), train_end=str(full.target_end.max().date()))
+    if variant != "B1":
+        val = val.assign(offset=har_predict(_har(train, cfg), val))
+        _, epochs = _train_net(_offsets(train, cfg), val, variant, cfg, cfg["epochs"])
+        model["net"], model["epochs"] = _train_net(_offsets(full, cfg), None, variant, cfg, epochs)
+    return model
+
+
+def predict_variance(model, rows):
+    baseline = har_predict(model["har"], rows)
+    if model["variant"] == "B1":
+        return baseline
+    tr = model["net"]["transform"]
+    x = (_inputs(rows, tr) - tr["center"]) / tr["scale"]
+    layers = model["net"]["layers"]
+    for i, (weight, bias) in enumerate(layers):
+        x = x @ np.array(weight).T + bias
+        if i < len(layers) - 1:
+            x = x / (1 + np.exp(-x))
+    return baseline * np.exp(x.ravel())

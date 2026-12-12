@@ -1,0 +1,26 @@
+schema: 2
+training_enabled: false
+release_enabled: false
+start: "2016-01-01"
+holdout: "2024-01-01"
+windows: [1, 5, 22]
+min_weeks: 104
+validation_weeks: 52
+embargo_weeks: 1
+inner_min_weeks: 52
+inner_refit_weeks: 13
+ridge: 1.0
+widths: [32, 16]
+components: 3
+epochs: 40
+learning_rate: 0.003
+batch: 128
+seed: 20261212
+paths: 2000
+close_tolerance: 0.003
+min_blocks: 8
+min_calibration: 26
+coverage: 0.8
+crash: -0.03
+block_length: 8
+replicates: 2000
