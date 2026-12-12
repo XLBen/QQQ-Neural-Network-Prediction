@@ -274,3 +274,16 @@ def test_chart_aligns_every_bar_and_keeps_gaps():
         assert drawn == {"预测 · 涨": 40, "预测 · 跌": 0, "实际 · 涨": 0, "实际 · 跌": 1}
     one = viz.chart(frame, dict(candles=candles, times=times, spot=100.0), day="2023-07-05")
     assert max(len(t.x) for t in one.data if t.type == "bar") == 26
+
+
+def test_neutral_gap_removes_only_the_artificial_jump(market):
+    cfg = data.settings()
+    plain = data.panel("2023-07-28", cfg)["values"]
+    cfg["neutral_gaps"] = dict(XLF=["2023-05-01"])
+    raw = data.panel("2023-07-28", cfg)
+    a = list(raw["symbols"]).index("XLF")
+    at = int(np.searchsorted(raw["date"][raw["day"]], net.day_number("2023-05-01")))
+    assert raw["values"][a, 0, at] == pytest.approx(raw["values"][a, 3, at - 1])
+    np.testing.assert_array_equal(raw["values"][a, :, at:], plain[a, :, at:])
+    np.testing.assert_array_equal(np.delete(raw["values"], a, 0), np.delete(plain, a, 0))
+    np.testing.assert_allclose(np.diff(np.log(raw["values"][a, 3, :at])), np.diff(np.log(plain[a, 3, :at])), atol=1e-12)

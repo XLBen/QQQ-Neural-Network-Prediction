@@ -47,7 +47,7 @@ def aggregate(bars: pd.DataFrame, times: np.ndarray, minutes: int) -> np.ndarray
     out = pd.DataFrame(
         dict(Open=g.Open.first(), High=g.High.max(), Low=g.Low.min(), Close=g.Close.last(), Volume=g.Volume.sum())
     ).reindex(starts)
-    return out[list(FIELDS)].to_numpy(float).T
+    return out[list(FIELDS)].to_numpy(float, copy=True).T
 
 
 def panel(cutoff: str | pd.Timestamp, cfg: dict | None = None, assets: bool = True) -> dict:
@@ -71,6 +71,8 @@ def panel(cutoff: str | pd.Timestamp, cfg: dict | None = None, assets: bool = Tr
         values.append(aggregate(bars[bars.index < limit], g["time"], cfg["bar_minutes"]))
         for day in cfg["neutral_gaps"].get(sym, []):
             at = int(np.searchsorted(g["time"], pd.Timestamp(day).to_datetime64().astype("datetime64[s]").astype("int64")))
+            if at == 0:  # 数据从这一天之后才开始
+                continue
             values[-1][:4, :at] *= values[-1][0, at] / values[-1][3, at - 1]
     values = np.stack(values)
     known = g["date"][g["day"]] <= cutoff.to_datetime64().astype("datetime64[D]").astype("int64")
