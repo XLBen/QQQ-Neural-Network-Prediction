@@ -69,6 +69,9 @@ def panel(cutoff: str | pd.Timestamp, cfg: dict | None = None, assets: bool = Tr
         if bars is None:
             raise ValueError(f"缺少 {sym} 的 5 分钟行情")
         values.append(aggregate(bars[bars.index < limit], g["time"], cfg["bar_minutes"]))
+        for day in cfg["neutral_gaps"].get(sym, []):
+            at = int(np.searchsorted(g["time"], pd.Timestamp(day).to_datetime64().astype("datetime64[s]").astype("int64")))
+            values[-1][:4, :at] *= values[-1][0, at] / values[-1][3, at - 1]
     values = np.stack(values)
     known = g["date"][g["day"]] <= cutoff.to_datetime64().astype("datetime64[D]").astype("int64")
     seen = np.isfinite(values[:, 3])

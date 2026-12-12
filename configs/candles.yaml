@@ -6,6 +6,8 @@ bar_minutes: 15
 context_bars: 520          # 输入：约 20 个完整交易日
 horizon_days: 5            # 训练目标：之后 5 个交易日（短周只取前几天）
 slot_lookback_days: 20     # 「同时段平均」对照与输入特征的回看天数
+neutral_gaps:              # 拆股以外的公司行动造成的假跳空（Alpaca 只调拆股），把此前价格整体缩放到无跳空
+  XLF: ["2016-09-19"]      # 分拆房地产板块 XLRE，未调整价格当日 −20%，Yahoo 复核为假跳空
 model:
   dim: 128
   layers: 4
