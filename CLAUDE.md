@@ -12,7 +12,7 @@ v2.3 已完成 2021–2023 开发期对照。方向与神经网络增益均未�
 
 每个交易日收盘后，用历史数据训练的多任务神经网络预测 QQQ 到**本周最后一个交易日**（周五收盘后则是**下一整周**）的上涨概率、波动率、大跌（< -3%）概率，生成 5 分钟级的「虚化」概率扇面图，并根据样本外偏差自我校准。模型每周重训一次，一周内每天用同一个模型。配套 Streamlit 前端：看训练过程、回测评分、每天的预测与实际走势的叠加。
 
-**当前阶段**：P0–P4 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、分组特征含量价、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件、输入闸门 + 隐藏层剪枝的神经网络 `mlp_gated`，波动率再与 HAR 平均成主模型 `mlp_har`、逐周训练实验与追踪、训练回放视频；P4.7 改为日度样本、每天预测、每周重训；P4.8 自动挖因子 `qqq mine`、「有把握才出手」评分、逐日走向头 `n_path`、复盘与漂移报警 `review.py`、方向候选搜索 `qqq tune-dir`，冠军未过预先登记的规则，主模型方向部分未换）。下一步是 P5（冠军/挑战者影子模式）。另有逐根 15 分钟 K 线模型 CandleNet：2019–2023 振幅与成交量通过，涨跌颜色与收盘路径未通过，只作研究展示，从 2026-12-14 当周起累积实盘。路线图见 `docs/METHODOLOGY.md` 末尾。
+**当前阶段**：P0–P4 已完成（端到端链路、前端与每周按钮、Alpaca 5 分钟历史、分组特征含量价、隐变量 z 只修正波动率与大跌、12 个 ETF 联合训练、CPI 事件、输入闸门 + 隐藏层剪枝的神经网络 `mlp_gated`，波动率再与 HAR 平均成主模型 `mlp_har`、逐周训练实验与追踪、训练回放视频；P4.7 改为日度样本、每天预测、每周重训；P4.8 自动挖因子 `qqq mine`、「有把握才出手」评分、逐日走向头 `n_path`、复盘与漂移报警 `review.py`、方向候选搜索 `qqq tune-dir`，冠军未过预先登记的规则，主模型方向部分未换）。下一步是 P5（冠军/挑战者影子模式）。另有逐根 15 分钟 K 线模型 CandleNet：2019–2023 振幅与成交量通过，涨跌颜色与收盘路径未通过，只作研究展示，从 2026-12-14 当周起累积实盘。Kronos 微调版 2019–2023 的振幅与成交量误差显著小于原版，但方向与收盘路径仍不如简单对照，同样只作研究展示。路线图见 `docs/METHODOLOGY.md` 末尾。
 
 ## 铁律（违反即视为 bug）
 
@@ -52,6 +52,7 @@ src/qqqnn/
   pipeline.py       唯一的流程编排处：run_backtest / run_weekly / run_weekly_experiment / 前端用的汇总函数
   candles/          逐根 15 分钟 K 线：data.py（合成与拆分）  model.py（CandleNet）  decode.py（选线）  score.py（评分）
                     job.py（Kaggle 打包与导入）  service.py（预测、存档、复盘）。独立于 v2，参数固定在 configs/candles.yaml
+                    kronos.py（Kronos 精简实现与微调）  tune.py（微调的打包、导入、预测与成对比较），参数固定在 configs/kronos.yaml
   viz/video.py      训练回放视频（matplotlib 画帧 → ffmpeg 编码 MP4，横屏/竖屏）
   viz/candles.py    预测 K 线与实际 K 线的叠加图
   cli.py            命令行入口
@@ -116,8 +117,11 @@ uv run qqq weekly                # 强制重训一次再预测（等同 daily --
 uv run qqq backfill --week 2026-12-07  # 事后补算某周没跑的日子 → results/backfill/（图上虚线，不算实盘成绩）
 uv run qqq candle-fetch           # 更新主资产与 11 个 ETF 的 5 分钟线（ETF 只作 K 线模型的训练样本）
 uv run qqq candle-prepare 2026-12-11 --approve   # 生成 Kaggle 数据包与两个 Notebook（不上传）
-uv run qqq candle-import <文件>    # 导入 candles-output.zip 或 kronos-*.json，核对校验码
+uv run qqq candle-import <文件>    # 导入 candles-output.zip、kronos-output.zip 或 kronos-*.json，核对校验码
 uv run qqq candle-predict 2026-12-11   # 每周末：给出下周每根 15 分钟 K 线，须在周一美东 9:30 前
+uv run qqq candle-predict 2026-12-11 --model kronos_tuned   # 同上，用微调后的 Kronos，本机 CPU 即可
+uv run qqq kronos-prepare <行情包校验码> 2026-12-11 --shapes <json> --approve   # 生成 Kronos 微调的 Notebook（不上传）
+uv run qqq kronos-report <任务校验码>   # 微调版与原版成对比较 → reports/kronos-metrics.json
 uv run qqq candle-review          # 周末先复盘已走完的实盘周
 uv run qqq app                   # 启动前端 http://localhost:8501
 ```

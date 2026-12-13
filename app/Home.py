@@ -112,11 +112,14 @@ def week_label(cutoff: str) -> str:
     return f"{start:%m/%d} – {pd.Timestamp(w['target_end']):%m/%d}"
 
 
-def skill_note() -> None:
+def skill_note(name: str) -> None:
     """开发期成绩决定怎么提醒读者，没有成绩时一律按未验证处理。"""
+    if name.startswith("kronos"):
+        kronos_note(name)
+        return
     path = ROOT / "reports" / "candles-metrics.json"
-    if not path.is_file():
-        st.caption("模型尚无开发期成绩。图中 K 线仅供研究，涨跌顺序不能当作信号。")
+    if name != "candlenet" or not path.is_file():
+        st.caption("这个模型没有开发期成绩。图中 K 线仅供研究，涨跌顺序不能当作信号。")
         return
     result = service.read(path)["candlenet"]
     good = [k for k, v in result["checks"].items() if v["passed"]]
@@ -125,6 +128,26 @@ def skill_note() -> None:
         f"2019–2023 共 {result['weeks']} 周检验：比对照更准的是 {'、'.join(good) or '无'}；"
         f"没有证据更准的是 {'、'.join(bad) or '无'}。"
         f"它在 {result['end_up']:.1%} 的周都画成周末收涨，实际收涨的周占 {result['end_up_real']:.1%}，所以涨跌方向不能当作信号。研究用途，不是交易建议。"
+    )
+
+
+def kronos_note(name: str) -> None:
+    """Kronos 的公开权重见过 2019–2023，这段历史只能比较微调前后。"""
+    path = ROOT / "reports" / "kronos-metrics.json"
+    seen = "Kronos 的公开权重训练时用过 2024 年 6 月以前的行情，历史成绩不能证明它会预测，只看以后每周的实盘。"
+    if not path.is_file():
+        st.info(f"{seen}研究用途，不是交易建议。")
+        return
+    result = service.read(path)
+    checks = result["tuned_vs_zero"]
+    good = [k for k, v in checks.items() if v["passed"]]
+    bad = [k for k, v in checks.items() if not v["passed"]]
+    worse = [k for k, v in result["tuned" if name == "kronos_tuned" else "zero"]["checks"].items() if v["ci95"][1] < 0]
+    simple = f"{'、'.join(worse)}明显不如最简单的对照（永远猜涨、画平线、20 日均值）。" if worse else ""
+    side = "微调版" if name == "kronos_tuned" else "原版（未微调）"
+    st.info(
+        f"当前是{side}。2019–2023 共 {result['weeks']} 周，微调后比原版更准的是 {'、'.join(good) or '无'}；"
+        f"没有证据更准的是 {'、'.join(bad) or '无'}。本版的{simple}{seen}研究用途，不是交易建议。"
     )
 
 
@@ -146,7 +169,7 @@ def candle_week() -> None:
         f"{record['cutoff']} 收盘后预测 · {source} · 生成于美东 {record['created_at'].replace('T', ' ')} · "
         f"起点 ${record['spot']:.2f} · 共 {len(record['times'])} 根 15 分钟 K 线"
     )
-    skill_note()
+    skill_note(name)
     try:
         result = candle_service.compare(record)
         actual, metrics = result["actual"], result["metrics"]
