@@ -1,10 +1,12 @@
-# 前端的模型目录：哪些在用、哪些已归档。只影响展示，不参与训练与预测。
+# 模型目录：哪些在用、哪些已归档。active 里的模型会显示在主页面，并由 qqq candle-week 每周预测。
 # 归档只是从主页面移走：存档、权重和成绩都保留在原位置，不移动、不改写。
 # view 决定归档页用哪种查看方式：candles（逐根 K 线）、audit23、v2、v1。
 
 active:
   - candlenet
   - kronos_tuned
+
+retrain_weeks: 4   # 权重训练截止日过去这么多周，页面提示该重训
 
 models:
   candlenet:

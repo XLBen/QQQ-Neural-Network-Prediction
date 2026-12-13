@@ -84,3 +84,34 @@ def test_every_v1_record_still_loads():
     for item in weekly.archives(ROOT / "results"):
         p, q, source = weekly.load(item["folder"])
         assert len(q) and source == ("盘前存档" if item["kind"] == "live" else "事后补算") and p["cutoff"] == item["cutoff"]
+
+
+@pytest.mark.parametrize(
+    ("change", "words"),
+    [
+        ({}, None),
+        (dict(stale=True), "行情还没更新到 12/11 周五 收盘"),
+        (dict(forecasts=dict(candlenet="live", kronos_tuned=None)), "缺 Kronos 微调 的预测（要在 12/14 周一 美东 09:30 前做）"),
+        (dict(forecasts=dict(candlenet=None, kronos_tuned=None), opened=True), "只能算补算"),
+        (dict(waiting=["2026-12-11"]), "1 个走完的实盘周还没复盘"),
+    ],
+)
+def test_status_line(change, words, monkeypatch):
+    """该动手时给出醒目提示和命令，不需要时只留一行小字。"""
+    import pandas as pd
+
+    from qqqnn.candles import weekly as update
+
+    good = dict(
+        first=pd.Timestamp("2026-12-14 09:30"), target_end="2026-12-18", data_to=pd.Timestamp("2026-12-11 16:00"), closed=pd.Timestamp("2026-12-11"),
+        stale=False, opened=False, forecasts=dict(candlenet="live", kronos_tuned="live"), waiting=[],
+        trained=dict(candlenet="2026-12-04", kronos_tuned="2026-12-04"), age=1, retrain=False,
+    )
+    monkeypatch.setattr(update, "state", lambda: good | change)
+    monkeypatch.syspath_prepend(str(ROOT / "app"))
+    page = AppTest.from_string("from views import common\ncommon.progress.clear()\ncommon.status_line()").run()
+    assert not page.exception
+    if words is None:
+        assert not page.warning and "预测已做好，盘前存档" in page.caption[0].value
+    else:
+        assert words in page.warning[0].value and "candle-week" in page.warning[0].value

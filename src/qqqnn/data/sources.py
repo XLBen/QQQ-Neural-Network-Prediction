@@ -186,6 +186,8 @@ def fetch_intraday(cfg: dict, log: Callable[[str], None] = print) -> None:
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     df = _regular_session_ny(df)
+    # 盘中运行时最后一根还在变动；已存的数据之后不会被覆盖，所以没收完的不能存。
+    df = df[df.index + pd.Timedelta(minutes=calendar.BAR_MIN) <= pd.Timestamp(calendar.now_ny())]
     old = store.load(cfg, "intraday", _intraday_name(cfg))
     if old is not None and len(old):
         df = df[df.index > old.index.max()]  # 不覆盖已有的（更完整的 Alpaca）数据

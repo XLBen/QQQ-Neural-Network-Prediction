@@ -196,14 +196,14 @@ def stage(record: dict, now: pd.Timestamp | None = None) -> str:
     return "已走完" if now >= last + pd.Timedelta(minutes=settings()["bar_minutes"]) else "进行中"
 
 
-def review() -> list[str]:
+def review(now: pd.Timestamp | None = None) -> list[str]:
     """给已走完的实盘周写复盘。补算周只展示，不写成绩。"""
     done = []
     for path in sorted((job.folder() / "live").glob("*/*.json")):
         out = job.folder() / "reviews" / path.parent.name / path.name
         if out.exists():
             continue
-        result = compare(read(path))
+        result = compare(read(path), now)
         m = result["metrics"]
         if result["done"] and m and m["bars"] == int(result["actual"]["Close"].notna().sum()) and result["actual"]["Close"].notna().iloc[-1]:
             write_once(out, m)

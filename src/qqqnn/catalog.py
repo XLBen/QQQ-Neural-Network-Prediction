@@ -34,6 +34,10 @@ def load() -> dict:
     )
 
 
+def retrain_weeks() -> int:
+    return int(yaml.safe_load((CONFIG_DIR / "catalog.yaml").read_text(encoding="utf-8"))["retrain_weeks"])
+
+
 def tests() -> dict[str, dict]:
     """两个在用模型（及 Kronos 原版）在 2019–2023 的成绩。没有报告的模型不出现。"""
     out = {}

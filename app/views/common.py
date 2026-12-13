@@ -5,7 +5,7 @@ import pandas as pd
 import streamlit as st
 
 from qqqnn import catalog
-from qqqnn.candles import service
+from qqqnn.candles import service, weekly
 from qqqnn.viz import candles as chart
 
 WEEKDAY = "一二三四五六日"
@@ -46,6 +46,38 @@ def outcome(cutoff: str) -> dict:
     records = service.forecasts(cutoff)
     real = service.truth(next(iter(records.values())))
     return dict(actual=real["actual"], metrics={k: service.against(r, real) for k, r in records.items()})
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def progress() -> dict:
+    return weekly.state()
+
+
+def status_line() -> None:
+    """行情更新到哪、下周预测做了没有。要动手时才用醒目的提示。"""
+    s = progress()
+    names = {k: v["name"] for k, v in catalog.load()["active"].items()}
+    target = f"{s['first']:%m/%d} – {pd.Timestamp(s['target_end']):%m/%d}"
+    missing = [names[k] for k, kind in s["forecasts"].items() if kind is None]
+    todo = []
+    if s["stale"]:
+        todo.append(f"行情还没更新到 {day_text(s['closed'])} 收盘")
+    if missing:
+        late = "已经开盘，现在做只能算补算" if s["opened"] else f"要在 {day_text(s['first'])} 美东 {s['first']:%H:%M} 前做"
+        todo.append(f"{target} 缺 {'、'.join(missing)} 的预测（{late}）")
+    if s["waiting"]:
+        todo.append(f"有 {len(s['waiting'])} 个走完的实盘周还没复盘")
+    if todo:
+        st.warning(f"**需要更新：**{'；'.join(todo)}。在项目目录运行 `uv run qqq candle-week`，再刷新页面。")
+    else:
+        kinds = set(s["forecasts"].values())
+        kind = "盘前存档" if kinds == {"live"} else "含事后补算"
+        st.caption(
+            f":green[✓] 行情到 {day_text(s['data_to'])} {s['data_to']:%H:%M}（美东）　·　{target} 预测已做好，{kind}　·　"
+            f"模型训练到 {day_text(min(t for t in s['trained'].values() if t)) if s['age'] is not None else '未知'}"
+        )
+    if s["retrain"]:
+        st.caption(f"模型已经 {s['age']} 周没有重训，可以安排一次 Kaggle 训练。")
 
 
 @st.cache_data(show_spinner=False)

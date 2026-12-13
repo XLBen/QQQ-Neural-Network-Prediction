@@ -61,7 +61,7 @@ def page() -> None:
     if live.empty:
         waiting = [r for c in service.weeks() for r in list(service.forecasts(c).values())[:1] if r["kind"] == "live"]
         first = f"第一份实盘是 {common.span(waiting[-1])}，走完后" if waiting else "有实盘周走完后，"
-        st.info(f"还没有走完的实盘周。{first}运行 qqq candle-review 就会出现在这里。")
+        st.info(f"还没有走完的实盘周。{first}运行 `uv run qqq candle-week` 就会出现在这里。")
         return
     view = pd.DataFrame({
         "截止日": live["截止日"], "模型": live["模型"],

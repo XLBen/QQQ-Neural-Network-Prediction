@@ -74,6 +74,18 @@ def candle_fetch():
     execute(sources.fetch_alpaca_universe, cfg)
 
 
+@app.command("candle-week")
+def candle_week():
+    """每周更新：补行情 → 复盘走完的周 → 在用模型做下周预测。做过的会跳过，可重复运行。"""
+    from qqqnn.candles import weekly
+
+    failed = execute(weekly.run, typer.echo)
+    if failed:
+        typer.echo(f"还有没做成的：{'、'.join(failed)}", err=True)
+        raise typer.Exit(2)
+    typer.echo("全部完成。刷新页面即可看到。")
+
+
 @app.command("candle-prepare")
 def candle_prepare(
     cutoff: str,

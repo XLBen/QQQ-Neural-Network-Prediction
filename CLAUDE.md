@@ -52,7 +52,7 @@ src/qqqnn/
   pipeline.py       唯一的流程编排处：run_backtest / run_weekly / run_weekly_experiment / 前端用的汇总函数
   candles/          逐根 15 分钟 K 线：data.py（合成与拆分）  model.py（CandleNet）  decode.py（选线）  score.py（评分）
                     job.py（Kaggle 打包与导入）  service.py（预测、存档、复盘）。独立于 v2，参数固定在 configs/candles.yaml
-                    kronos.py（Kronos 精简实现与微调）  tune.py（微调的打包、导入、预测与成对比较），参数固定在 configs/kronos.yaml
+                    weekly.py（每周更新与状态，页面和 candle-week 共用）  kronos.py（Kronos 精简实现与微调）  tune.py（微调的打包、导入、预测与成对比较），参数固定在 configs/kronos.yaml
   viz/video.py      训练回放视频（matplotlib 画帧 → ffmpeg 编码 MP4，横屏/竖屏）
   viz/candles.py    预测 K 线与实际 K 线的叠加图
   viz/weekly.py     v1 区间图的读取与绘制（归档页用）
@@ -120,14 +120,15 @@ uv run qqq model-card            # 训练一次主模型，写出「网络里都
 uv run qqq daily                 # 每天流程（等同前端按钮）：复盘 → 本周未训练则重训 → 预测到本周最后一个交易日；--now 可模拟时间
 uv run qqq weekly                # 强制重训一次再预测（等同 daily --retrain）
 uv run qqq backfill --week 2026-12-07  # 事后补算某周没跑的日子 → results/backfill/（图上虚线，不算实盘成绩）
-uv run qqq candle-fetch           # 更新主资产与 11 个 ETF 的 5 分钟线（ETF 只作 K 线模型的训练样本）
+uv run qqq candle-week            # 每周更新，一条搞定：补行情 → 复盘走完的周 → 在用模型预测下周。做过的跳过，哪天运行都行；周一美东 9:30 前做才算实盘
+uv run qqq candle-fetch           # 重训前用：更新主资产与 11 个 ETF 的 5 分钟线（ETF 只作 K 线模型的训练样本）
 uv run qqq candle-prepare 2026-12-11 --approve   # 生成 Kaggle 数据包与两个 Notebook（不上传）
 uv run qqq candle-import <文件>    # 导入 candles-output.zip、kronos-output.zip 或 kronos-*.json，核对校验码
-uv run qqq candle-predict 2026-12-11   # 每周末：给出下周每根 15 分钟 K 线，须在周一美东 9:30 前
+uv run qqq candle-predict 2026-12-11   # 单独给某个截止日做预测（平时用 candle-week）
 uv run qqq candle-predict 2026-12-11 --model kronos_tuned   # 同上，用微调后的 Kronos，本机 CPU 即可
 uv run qqq kronos-prepare <行情包校验码> 2026-12-11 --shapes <json> --approve   # 生成 Kronos 微调的 Notebook（不上传）
 uv run qqq kronos-report <任务校验码>   # 微调版与原版成对比较 → reports/kronos-metrics.json
-uv run qqq candle-review          # 周末先复盘已走完的实盘周
+uv run qqq candle-review          # 单独复盘已走完的实盘周（平时用 candle-week）
 uv run qqq app                   # 启动前端 http://localhost:8501
 ```
 
