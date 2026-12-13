@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import threading
 from collections.abc import Callable
 
 import pandas as pd
 
 from qqqnn import catalog
-from qqqnn.config import load_config
+from qqqnn.config import ROOT, load_config, path
 from qqqnn.data import calendar, sources
 
-from . import job, service, tune
+from . import job, service, tune, upload
 
 RUN = dict(candlenet=service.predict, kronos_tuned=tune.predict)
 WEIGHTS = dict(candlenet="models", kronos_tuned="kronos")  # results/candles/ 下存放权重的目录
+
+LOG = "candle_week.log"  # 页面上最近一次更新的输出，不入库
+_lock = threading.Lock()
+_child: subprocess.Popen | None = None
 
 
 def due(now: pd.Timestamp) -> dict:
@@ -72,8 +80,48 @@ def fetch(cfg: dict, log: Callable[[str], None]) -> None:
     sources.fetch_intraday(cfg, log)
 
 
-def run(log: Callable[[str], None] = print, now: pd.Timestamp | None = None) -> list[str]:
-    """依次更新行情、复盘、预测。某一步失败不影响其他步骤，返回没做成的事。"""
+def run(log: Callable[[str], None] = print, now: pd.Timestamp | None = None, publish: bool = False) -> list[str]:
+    """依次更新行情、复盘、预测，publish 时再把新存档推送到 GitHub。某一步失败不影响其他步骤，返回没做成的事。"""
+    failed = update(log, now)
+    if publish:
+        log("上传到 GitHub")
+        try:
+            upload.upload(log)
+        except Exception as exc:  # noqa: BLE001 断网、未登录、有冲突都只报告；存档留在本机，下次再传
+            failed.append("上传到 GitHub")
+            log(f"  没做成：上传到 GitHub（{exc}）")
+    return failed
+
+
+def start() -> bool:
+    """页面按钮：在后台跑一次更新并上传。已经在跑时不重复启动，返回 False。"""
+    global _child
+    with _lock:
+        if running():
+            return False
+        env = os.environ | dict(PYTHONUTF8="1", PYTHONUNBUFFERED="1")
+        with (path(load_config(), "results") / LOG).open("w", encoding="utf-8") as out:
+            _child = subprocess.Popen(
+                [sys.executable, "-m", "qqqnn.cli", "candle-week", "--publish"],
+                cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+            )
+        return True
+
+
+def running() -> bool:
+    return _child is not None and _child.poll() is None
+
+
+def last() -> dict | None:
+    """本次打开前端后最近一次更新：是否还在跑、是否全部做成、输出。"""
+    if _child is None:
+        return None
+    code = _child.poll()
+    text = (path(load_config(), "results") / LOG).read_text(encoding="utf-8", errors="replace")
+    return dict(running=code is None, ok=code == 0, text=text)
+
+
+def update(log: Callable[[str], None], now: pd.Timestamp | None) -> list[str]:
     failed = []
     names = {k: v["name"] for k, v in catalog.load()["active"].items()}
 

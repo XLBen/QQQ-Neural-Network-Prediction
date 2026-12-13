@@ -114,4 +114,33 @@ def test_status_line(change, words, monkeypatch):
     if words is None:
         assert not page.warning and "预测已做好，盘前存档" in page.caption[0].value
     else:
-        assert words in page.warning[0].value and "candle-week" in page.warning[0].value
+        assert words in page.warning[0].value and "点「更新」" in page.warning[0].value
+
+
+def test_update_button(monkeypatch):
+    """点一下只启动一次后台更新；运行中按钮不可点，结束后显示结果。"""
+    from qqqnn.candles import weekly as update
+
+    seen = dict(started=0, job=None)
+
+    def start():
+        seen.update(started=seen["started"] + 1, job=dict(running=True, ok=False, text="1/3 更新行情"))
+
+    monkeypatch.setattr(update, "start", start)
+    monkeypatch.setattr(update, "running", lambda: bool(seen["job"] and seen["job"]["running"]))
+    monkeypatch.setattr(update, "last", lambda: seen["job"])
+    monkeypatch.syspath_prepend(str(ROOT / "app"))
+    page = AppTest.from_string("from views import common\ncommon.update_bar()").run()
+    assert page.button(key="update").disabled  # 测试环境不是本机浏览器，等同于局域网里的其他设备
+    import views.common
+
+    monkeypatch.setattr(views.common, "same_computer", lambda: True)
+    page.run()
+    assert not page.exception and seen["started"] == 0
+    page.button(key="update").click().run()
+    assert not page.exception and seen["started"] == 1
+    assert page.button(key="update").disabled and "1/3" in page.code[0].value
+    seen["job"] = dict(running=False, ok=False, text="没做成：上传到 GitHub")
+    page.run()
+    assert not page.button(key="update").disabled and seen["started"] == 1
+    assert "没做成" in page.code[0].value

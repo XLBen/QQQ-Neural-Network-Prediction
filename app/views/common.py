@@ -53,6 +53,44 @@ def progress() -> dict:
     return weekly.state()
 
 
+def same_computer() -> bool:
+    """前端默认对局域网开放。更新会推送到 GitHub，所以只允许本机点。"""
+    return st.context.ip_address in (None, "127.0.0.1", "::1")
+
+
+def update_bar() -> None:
+    """状态和「更新」按钮。按钮只调用固定的每周流程，在后台运行，离开页面也不会中断。"""
+    left, right = st.columns([6, 1], vertical_alignment="center")
+    with left:
+        status_line()
+    local = same_computer()
+    busy = weekly.running()
+    tip = "补最新行情、复盘、预测下周，做过的会跳过；新存档会提交并推送到 GitHub。" if local else "只能在运行前端的这台电脑上更新。"
+    if right.button("更新中…" if busy else "更新", icon=":material/sync:", help=tip, disabled=busy or not local, width="stretch", key="update"):
+        weekly.start()
+        st.rerun()
+    if weekly.running():
+        watch()
+    elif job := weekly.last():
+        report(job)
+
+
+@st.fragment(run_every=1.5)
+def watch() -> None:
+    """更新时每隔一会儿刷新进度，跑完后整页重画。"""
+    job = weekly.last()
+    if not job["running"]:
+        st.cache_data.clear()
+        st.rerun(scope="app")
+    box = st.status("正在更新，通常不到一分钟…", expanded=True)  # 不用 with：退出时会自动变成「已完成」
+    box.code(job["text"] or "正在启动…", language=None)
+
+
+def report(job: dict) -> None:
+    with st.status("更新完成" if job["ok"] else "更新没有全部做成，详情如下", state="complete" if job["ok"] else "error", expanded=not job["ok"]):
+        st.code(job["text"], language=None)
+
+
 def status_line() -> None:
     """行情更新到哪、下周预测做了没有。要动手时才用醒目的提示。"""
     s = progress()
@@ -68,7 +106,7 @@ def status_line() -> None:
     if s["waiting"]:
         todo.append(f"有 {len(s['waiting'])} 个走完的实盘周还没复盘")
     if todo:
-        st.warning(f"**需要更新：**{'；'.join(todo)}。在项目目录运行 `uv run qqq candle-week`，再刷新页面。")
+        st.warning(f"**需要更新：**{'；'.join(todo)}。点「更新」即可。")
     else:
         kinds = set(s["forecasts"].values())
         kind = "盘前存档" if kinds == {"live"} else "含事后补算"

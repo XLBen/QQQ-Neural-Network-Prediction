@@ -59,7 +59,7 @@ def versus(cutoff: str) -> None:
 
 def page() -> None:
     common.heading("本周走势", "每周五收盘后，一次画出下周每一根 15 分钟 K 线，再与实际走势逐根叠加。")
-    common.status_line()
+    common.update_bar()
     weeks = service.weeks()
     if not weeks:
         st.info("还没有逐根 K 线预测。")

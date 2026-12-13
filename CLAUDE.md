@@ -52,7 +52,7 @@ src/qqqnn/
   pipeline.py       唯一的流程编排处：run_backtest / run_weekly / run_weekly_experiment / 前端用的汇总函数
   candles/          逐根 15 分钟 K 线：data.py（合成与拆分）  model.py（CandleNet）  decode.py（选线）  score.py（评分）
                     job.py（Kaggle 打包与导入）  service.py（预测、存档、复盘）。独立于 v2，参数固定在 configs/candles.yaml
-                    weekly.py（每周更新与状态，页面和 candle-week 共用）  kronos.py（Kronos 精简实现与微调）  tune.py（微调的打包、导入、预测与成对比较），参数固定在 configs/kronos.yaml
+                    weekly.py（每周更新与状态，页面和 candle-week 共用）  upload.py（只把新存档提交并推送到 GitHub）  kronos.py（Kronos 精简实现与微调）  tune.py（微调的打包、导入、预测与成对比较），参数固定在 configs/kronos.yaml
   viz/video.py      训练回放视频（matplotlib 画帧 → ffmpeg 编码 MP4，横屏/竖屏）
   viz/candles.py    预测 K 线与实际 K 线的叠加图
   viz/weekly.py     v1 区间图的读取与绘制（归档页用）
@@ -71,7 +71,7 @@ results/            experiments.csv（入库）  live/（入库）  runs/、vide
 
 - `app/` 只做两件事：**读取** `results/`、`data/raw/` 并画图；**调用** `qqqnn` 里的函数（如 `pipeline`、`live`、`scorecard`）。
 - 不在 `app/` 里写任何计算逻辑（指标、模型、数据处理）。需要新数字时，先在 `src/qqqnn/` 里加函数，再由页面调用。
-- 前端只读，不启动训练、预测或下载。
+- 前端只读，唯一例外是「本周走势」的「更新」按钮：由人点击，在后台运行 `candle-week --publish`（固定流程，不训练、不调参），只允许本机点。不得加自动触发，也不得加别的启动按钮。
 - 归档模型：在 `configs/catalog.yaml` 把它移出 `active`，写上 `archived` 日期和原因。存档、权重和成绩文件都不移动、不删除。
 - 日期统一用 `common.date_picker` 下拉；分页用 `archive.section`，只运行选中的那一页（`st.tabs` 会把隐藏的页也算一遍）。
 - 修改 `app/views/` 或 `src/qqqnn/` 后要**重启前端**：Streamlit 的热重载不可靠，旧模块会被继续使用。
@@ -120,7 +120,7 @@ uv run qqq model-card            # 训练一次主模型，写出「网络里都
 uv run qqq daily                 # 每天流程（等同前端按钮）：复盘 → 本周未训练则重训 → 预测到本周最后一个交易日；--now 可模拟时间
 uv run qqq weekly                # 强制重训一次再预测（等同 daily --retrain）
 uv run qqq backfill --week 2026-12-07  # 事后补算某周没跑的日子 → results/backfill/（图上虚线，不算实盘成绩）
-uv run qqq candle-week            # 每周更新，一条搞定：补行情 → 复盘走完的周 → 在用模型预测下周。做过的跳过，哪天运行都行；周一美东 9:30 前做才算实盘
+uv run qqq candle-week            # 每周更新，一条搞定：补行情 → 复盘走完的周 → 在用模型预测下周。做过的跳过，哪天运行都行；周一美东 9:30 前做才算实盘。等同页面的「更新」按钮，加 --publish 会把新存档推送到 GitHub
 uv run qqq candle-fetch           # 重训前用：更新主资产与 11 个 ETF 的 5 分钟线（ETF 只作 K 线模型的训练样本）
 uv run qqq candle-prepare 2026-12-11 --approve   # 生成 Kaggle 数据包与两个 Notebook（不上传）
 uv run qqq candle-import <文件>    # 导入 candles-output.zip、kronos-output.zip 或 kronos-*.json，核对校验码
