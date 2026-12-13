@@ -138,23 +138,6 @@ def test_score_boundaries():
     assert compare(rows, cfg)["skill"] is None
 
 
-def test_pages(tmp_path, monkeypatch):
-    from streamlit.testing.v1 import AppTest
-
-    from qqqnn.config import ROOT
-
-    monkeypatch.setattr(service, "results", lambda: tmp_path)
-    page = AppTest.from_file(str(ROOT / "app" / "Home.py"), default_timeout=20).run()
-    assert not page.exception
-    page.button[0].click().run()
-    assert not page.exception and page.title[0].value == "研究方法与参考文献"
-    assert page.selectbox[0].value == "路径与校准"
-    for tab in ["验证报告", "训练流程", "预测存档", "方法论文", "预测工作台"]:
-        page.sidebar.radio[0].set_value(tab).run()
-        assert not page.exception
-    assert not list(tmp_path.iterdir())
-
-
 def test_shadow_contract_without_model(tmp_path, monkeypatch):
     from qqqnn.v2.contracts import digest
 

@@ -1,0 +1,54 @@
+# 前端的模型目录：哪些在用、哪些已归档。只影响展示，不参与训练与预测。
+# 归档只是从主页面移走：存档、权重和成绩都保留在原位置，不移动、不改写。
+# view 决定归档页用哪种查看方式：candles（逐根 K 线）、audit23、v2、v1。
+
+active:
+  - candlenet
+  - kronos_tuned
+
+models:
+  candlenet:
+    name: CandleNet
+    since: 2026-12-12
+    view: candles
+    what: 自己训练的模型，逐根写出下周每一根 15 分钟 K 线。目前的主模型。
+  kronos_tuned:
+    name: Kronos 微调
+    since: 2026-12-13
+    view: candles
+    what: 开源 K 线模型 Kronos，用 12 个 ETF 的 15 分钟线微调后使用。
+  kronos:
+    name: Kronos 原版
+    since: 2026-12-12
+    archived: 2026-12-13
+    view: candles
+    what: 没有微调的开源 Kronos，原来用作对照。
+    why: 微调版的振幅、成交量和收盘误差都更小，原版不再生成新的周。已存档的 12/14 当周照常对照。
+  copy:
+    name: 复制上周（对照）
+    since: 2026-12-12
+    archived: 2026-12-13
+    view: candles
+    what: 不是模型。把上一周的 K 线形状原样接到最新收盘价上，用来检验模型有没有用。
+    why: 各项误差都明显差于更简单的对照（20 日均值、画平线），继续画没有新信息。
+  audit23:
+    name: v2.3 修复对照
+    since: 2026-12-12
+    archived: 2026-12-13
+    view: audit23
+    what: 给 v2 加上方向校正和方差校正，再逐周重放 2021–2023。
+    why: 方向和神经网络的增益都没通过检验，而且只能给区间，给不出每根 K 线。
+  v2:
+    name: v2 价格路径（B1 / M1）
+    since: 2026-12-12
+    archived: 2026-12-13
+    view: v2
+    what: 用波动率模型加历史片段重采样，画出价格区间。只在 2019–2023 上跑过。
+    why: 只能给上下区间；2023 年每一周都判涨，方向没有用。已由逐根 K 线预测取代。
+  v1:
+    name: v1 概率扇面（mlp_har）
+    since: 2026-12-10
+    archived: 2026-12-12
+    view: v1
+    what: 最早的版本。每天预测到周五的上涨概率、波动率和大跌概率，画成扇面。
+    why: 只能给上下区间；方向命中率没有超过永远猜涨。

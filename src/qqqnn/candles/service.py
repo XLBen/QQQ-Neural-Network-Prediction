@@ -19,7 +19,7 @@ from . import model as net
 from .data import panel, settings
 from .score import measure, references, summarize, target
 
-NAMES = dict(candlenet="CandleNet", kronos="Kronos", kronos_tuned="Kronos 微调", copy="复制上周（对照）")
+NAMES = dict(candlenet="CandleNet", kronos="Kronos 原版", kronos_tuned="Kronos 微调", copy="复制上周（对照）")
 
 
 def read(path: Path) -> dict:
@@ -135,10 +135,11 @@ def forecasts(cutoff: str) -> dict[str, dict]:
     return out
 
 
-def compare(record: dict, now: pd.Timestamp | None = None) -> dict:
-    """存档 + 本地行情 → 逐根对照表与已走完部分的指标。未收盘的 K 线不参与。"""
+def truth(record: dict, now: pd.Timestamp | None = None) -> dict:
+    """某一目标周的实际 K 线与最简单的对照。同一周的所有模型共用，只需读一次行情。"""
     now = now or pd.Timestamp(calendar.now_ny())
     cfg = settings()
+    times = pd.DatetimeIndex(record["times"])
     last = min(pd.Timestamp(record["target_end"]), now.normalize())
     days = calendar.rule_trading_days()
     last = max(days[days <= last][-1], pd.Timestamp(record["cutoff"]))
@@ -148,7 +149,6 @@ def compare(record: dict, now: pd.Timestamp | None = None) -> dict:
             raw = panel(day, cfg, assets=False)
         except ValueError:
             continue
-        times = pd.DatetimeIndex(record["times"])
         stamps = pd.to_datetime(np.asarray(raw["time"]), unit="s")
         actual = pd.DataFrame(raw["values"][0].T, index=stamps, columns=["Open", "High", "Low", "Close", "Volume"]).reindex(times)
         break
@@ -158,10 +158,42 @@ def compare(record: dict, now: pd.Timestamp | None = None) -> dict:
     actual[~closed] = np.nan
     view = net.Panel(panel(record["cutoff"], cfg, assets=False), cfg)
     ref = references(view, at(view, record["cutoff"]), record["days"])
-    if not np.isclose(ref["spot"], record["spot"], rtol=1e-6):
-        raise ValueError("截止日收盘价与存档不符，行情可能已修订")
-    ok = actual["Close"].notna().to_numpy()
-    return dict(actual=actual, metrics=measure(record["candles"], actual.to_numpy().T, ok, ref), done=bool(closed.all()))
+    return dict(actual=actual, ref=ref, times=record["times"], done=bool(closed.all()))
+
+
+def against(record: dict, real: dict) -> dict | None:
+    """一份存档对照实际行情的指标。还没有可比 K 线时返回 None。"""
+    if not np.isclose(real["ref"]["spot"], record["spot"], rtol=1e-6) or record["times"] != real["times"]:
+        raise ValueError("截止日收盘价或交易时段与存档不符，行情可能已修订")
+    actual = real["actual"]
+    return measure(record["candles"], actual.to_numpy().T, actual["Close"].notna().to_numpy(), real["ref"])
+
+
+def compare(record: dict, now: pd.Timestamp | None = None) -> dict:
+    """存档 + 本地行情 → 逐根对照表与已走完部分的指标。未收盘的 K 线不参与。"""
+    real = truth(record, now)
+    return dict(actual=real["actual"], metrics=against(record, real), done=real["done"])
+
+
+def outline(record: dict) -> dict:
+    """预测本身的几个关键数，都相对上周收盘价。"""
+    c, spot = record["candles"], record["spot"]
+    high, low = np.asarray(c["High"], float), np.asarray(c["Low"], float)
+    return dict(
+        end=c["Close"][-1], end_move=c["Close"][-1] / spot - 1,
+        high=high.max(), high_move=high.max() / spot - 1, high_at=record["times"][int(high.argmax())],
+        low=low.min(), low_move=low.min() / spot - 1, low_at=record["times"][int(low.argmin())],
+        bar=float(np.mean(high / low - 1)),
+    )
+
+
+def stage(record: dict, now: pd.Timestamp | None = None) -> str:
+    """目标周处在什么阶段：还没开盘、进行中、已走完。"""
+    now = now or pd.Timestamp(calendar.now_ny())
+    first, last = pd.Timestamp(record["times"][0]), pd.Timestamp(record["times"][-1])
+    if now < first:
+        return "未开盘"
+    return "已走完" if now >= last + pd.Timedelta(minutes=settings()["bar_minutes"]) else "进行中"
 
 
 def review() -> list[str]:

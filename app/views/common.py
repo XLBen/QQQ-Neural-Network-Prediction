@@ -1,0 +1,125 @@
+"""各页面共用的标题、配色、缓存读取和 K 线视图。只负责展示。"""
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from qqqnn import catalog
+from qqqnn.candles import service
+from qqqnn.viz import candles as chart
+
+WEEKDAY = "一二三四五六日"
+FIELDS = ["Open", "High", "Low", "Close", "Volume"]
+PRICE = {f"{side}{k}": st.column_config.NumberColumn(format="%.2f") for side in ("预测", "实际") for k in "开高低收"}
+
+STYLE = """<style>
+.block-container{max-width:1240px;padding-top:2.6rem}
+h1{font-size:2rem!important;padding-bottom:.2rem!important}
+[data-testid="stMetricValue"]{font-size:1.55rem}
+[data-testid="stMetricLabel"] p{opacity:.75}
+@media(max-width:640px){[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"])>[data-testid="stColumn"]{min-width:calc(50% - 1rem)!important;flex:1 1 calc(50% - 1rem)!important}}
+article{max-width:820px;margin:auto;line-height:1.95}
+article .eq{background:rgba(127,140,155,.14);padding:16px;text-align:center;font:italic 19px Georgia;border-radius:10px}
+article h2{border-top:1px solid rgba(127,140,155,.35);padding-top:24px;margin-top:26px}
+article .eyebrow{opacity:.7;letter-spacing:2px}
+</style>"""
+
+
+def dark() -> bool:
+    return st.get_option("theme.base") == "dark"
+
+
+def heading(text: str, note: str) -> None:
+    st.markdown(STYLE, unsafe_allow_html=True)
+    st.title(text)
+    st.caption(note)
+
+
+def day_text(day: str) -> str:
+    t = pd.Timestamp(day)
+    return f"{t:%m/%d} 周{WEEKDAY[t.day_of_week]}"
+
+
+@st.cache_data(ttl=60, show_spinner="正在读取行情…")
+def outcome(cutoff: str) -> dict:
+    """该周全部模型共用的实际行情，以及每个模型的对照指标。一分钟内不重复计算。"""
+    records = service.forecasts(cutoff)
+    real = service.truth(next(iter(records.values())))
+    return dict(actual=real["actual"], metrics={k: service.against(r, real) for k, r in records.items()})
+
+
+@st.cache_data(show_spinner=False)
+def test_results() -> dict:
+    return catalog.tests()
+
+
+def span(record: dict) -> str:
+    return f"{pd.Timestamp(record['times'][0]):%Y/%m/%d} – {pd.Timestamp(record['target_end']):%m/%d}"
+
+
+def week_text(cutoff: str) -> str:
+    """下拉里的一行：日期、所处阶段、是否补算。"""
+    record = next(iter(service.forecasts(cutoff).values()))
+    return f"{span(record)}　{service.stage(record)}{' · 补算' if record['kind'] != 'live' else ''}"
+
+
+def date_picker(weeks: list[str], key: str) -> tuple[str, str | None, st.delta_generator.DeltaGenerator]:
+    """日期都在这里选：先选哪一周，再选整周或某一天。返回截止日、单日（整周为 None）和右侧空位。"""
+    left, middle, right = st.columns([2.3, 1.3, 3.4], vertical_alignment="bottom")
+    cutoff = left.selectbox("哪一周", weeks, format_func=week_text, key=key + "week")
+    times = next(iter(service.forecasts(cutoff).values()))["times"]
+    days = list(dict.fromkeys(t[:10] for t in times))
+    day = middle.selectbox("哪一天", ["整周", *days], format_func=lambda d: d if d == "整周" else day_text(d), key=f"{key}day{cutoff}")
+    return cutoff, None if day == "整周" else day, right
+
+
+def percent(value: float | None, signed: bool = False) -> str:
+    return "—" if value is None or pd.isna(value) else f"{value:+.1%}" if signed else f"{value:.1%}"
+
+
+def forecast_cards(record: dict) -> None:
+    """还没有实际行情时，先给出这份预测画了什么。"""
+    o = service.outline(record)
+    boxes = st.columns(4)
+    boxes[0].metric("上周收盘", f"${record['spot']:.2f}", day_text(record["cutoff"]), delta_color="off", delta_arrow="off", border=True)
+    boxes[1].metric("画到周末收盘", f"${o['end']:.2f}", percent(o["end_move"], True), delta_color="off", delta_arrow="off", border=True)
+    boxes[2].metric(f"画的最高点 · {day_text(o['high_at'])}", f"${o['high']:.2f}", percent(o["high_move"], True), delta_color="off", delta_arrow="off", border=True)
+    boxes[3].metric(f"画的最低点 · {day_text(o['low_at'])}", f"${o['low']:.2f}", percent(o["low_move"], True), delta_color="off", delta_arrow="off", border=True)
+
+
+def score_cards(m: dict) -> None:
+    boxes = st.columns(4)
+    for box, label, value, base in (
+        (boxes[0], "振幅平均偏差", f"{np.expm1(m['range']):.0%}", f"近 20 日均值 {np.expm1(m['range_base']):.0%}"),
+        (boxes[1], "成交量平均偏差", f"{np.expm1(m['volume']):.0%}", f"近 20 日均值 {np.expm1(m['volume_base']):.0%}"),
+        (boxes[2], "收盘平均误差", f"{m['close']:.2%}", f"画平线 {m['close_flat']:.2%}"),
+        (boxes[3], "涨跌颜色命中", percent(m["color"]), f"永远猜涨 {percent(m['color_up'])}"),
+    ):
+        box.metric(label, value, base, delta_color="off", delta_arrow="off", border=True)
+
+
+def candles(cutoff: str, name: str, day: str | None, *, split: bool, band: bool) -> None:
+    """一个模型、一周的图、关键数与逐根表。"""
+    record = service.forecasts(cutoff)[name]
+    try:
+        result = outcome(cutoff)
+        actual, metrics = result["actual"], result["metrics"][name]
+    except (ValueError, OSError, KeyError) as exc:
+        st.warning(f"实际行情暂时无法对齐：{exc}")
+        actual, metrics = pd.DataFrame(np.nan, index=pd.DatetimeIndex(record["times"]), columns=FIELDS), None
+    frame = chart.table(record, actual, 15)
+    if metrics is None:
+        forecast_cards(record)
+    else:
+        score_cards(metrics)
+    fig = chart.chart(frame, record, split=split, band=band, day=day, dark=dark())
+    st.plotly_chart(fig, width="stretch", theme=None, config=dict(displaylogo=False), key=f"chart{name}{cutoff}")
+    kind = "盘前存档" if record["kind"] == "live" else "事后补算，不计成绩"
+    done = f"已对照 {metrics['bars']} / {len(frame)} 根。" if metrics else "开盘后刷新页面，就能看到实际 K 线。"
+    st.caption(
+        f"蓝色是预测（空心涨、实心跌），绿涨红跌是实际，虚线是上周收盘价。{done}　"
+        f"{kind} · 生成于美东 {record['created_at'].replace('T', ' ')[:16]}"
+    )
+    with st.expander("逐根数据"):
+        rows = frame if day is None else frame[frame.index.strftime("%Y-%m-%d") == day]
+        st.dataframe(rows, width="stretch", column_config=PRICE)

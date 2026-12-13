@@ -4,7 +4,7 @@ v2.3 已完成 2021–2023 开发期对照。方向与神经网络增益均未�
 
 > 「本周走势」的逐根 15 分钟 K 线预测见 [docs/CANDLES.md](docs/CANDLES.md)。`candles/model.py`、`candles/decode.py` 与 `configs/candles.yaml` 改动即新实验：已训练的权重会拒绝加载，须先登记再重训。
 
-> 当前入口为 v2。历史 P4.x 操作说明仅供旧实验追溯。v2.2 的实验记录、测试和训练边界见 docs/V22-repair.md。保留集与发布继续锁定。
+> 当前在用的是逐根 K 线模型（CandleNet、Kronos 微调）。v1、v2、v2.3 和 Kronos 原版已归档，前端在「模型归档」查看，清单见 `configs/catalog.yaml`。历史 P4.x 操作说明仅供旧实验追溯。v2.2 的实验记录、测试和训练边界见 docs/V22-repair.md。保留集与发布继续锁定。
 
 本文件约束对本项目的**所有修改**，对人和 Claude 同样适用。修改前先读完；与本文件冲突的需求，先在 `docs/DECISIONS.md` 登记理由再动手。
 
@@ -55,9 +55,12 @@ src/qqqnn/
                     kronos.py（Kronos 精简实现与微调）  tune.py（微调的打包、导入、预测与成对比较），参数固定在 configs/kronos.yaml
   viz/video.py      训练回放视频（matplotlib 画帧 → ffmpeg 编码 MP4，横屏/竖屏）
   viz/candles.py    预测 K 线与实际 K 线的叠加图
+  viz/weekly.py     v1 区间图的读取与绘制（归档页用）
+  catalog.py        前端的模型目录与成绩汇总，读 configs/catalog.yaml（在用 / 归档、归档原因）
   cli.py            命令行入口
-app/                Streamlit 前端：Home.py 是入口与分组导航（看预测 / 研究 / 运行），pages/ 下每页一个文件，
-                    ui.py 为公共样式、结论卡片、图表与按钮
+app/                Streamlit 前端：Home.py 只做导航；views/ 下每页一个文件：week（本周走势）、scores（模型成绩）、
+                    guide（方法说明）、archive（模型归档），common.py 为公共样式、日期下拉与 K 线视图
+                    legacy_v1/ 是停用的 v1 页面，只留作参考。不要放回 app/pages/，Streamlit 会自动把它们显示出来
 tests/              防泄漏、扇面、ACI、闸门、视频测试
 results/            experiments.csv（入库）  live/（入库）  runs/、videos/、models/（不入库）
 ```
@@ -68,8 +71,10 @@ results/            experiments.csv（入库）  live/（入库）  runs/、vide
 
 - `app/` 只做两件事：**读取** `results/`、`data/raw/` 并画图；**调用** `qqqnn` 里的函数（如 `pipeline`、`live`、`scorecard`）。
 - 不在 `app/` 里写任何计算逻辑（指标、模型、数据处理）。需要新数字时，先在 `src/qqqnn/` 里加函数，再由页面调用。
-- 训练、渲染都在独立子进程中运行（`ui.start_weekly`、`ui.start_render`），前端通过 `progress.jsonl` / `status.json` 轮询，二者解耦。
-- 修改 `app/ui.py` 或 `src/qqqnn/` 后要**重启前端**：Streamlit 的热重载不可靠，旧模块会被继续使用。
+- 前端只读，不启动训练、预测或下载。
+- 归档模型：在 `configs/catalog.yaml` 把它移出 `active`，写上 `archived` 日期和原因。存档、权重和成绩文件都不移动、不删除。
+- 日期统一用 `common.date_picker` 下拉；分页用 `archive.section`，只运行选中的那一页（`st.tabs` 会把隐藏的页也算一遍）。
+- 修改 `app/views/` 或 `src/qqqnn/` 后要**重启前端**：Streamlit 的热重载不可靠，旧模块会被继续使用。
 
 ## 常见修改的标准步骤
 
@@ -90,8 +95,8 @@ results/            experiments.csv（入库）  live/（入库）  runs/、vide
 3. 训练循环里用 `tracker.log(kind="epoch", ...)` 记录进度，前端就能画出来
 4. `uv run qqq backtest --model xxx` 对比；要替换主模型时改 `pipeline.MAIN_MODEL` 并登记 DECISIONS.md
 
-**加一个前端图表**：数据计算放在 `src/qqqnn/`，图表放在对应页面或 `app/ui.py`。新页面要在 `app/Home.py` 的 `st.navigation` 里登记。
-页面写法：先给结论（`ui.card` 大字卡片 + 一句话），再放图，术语和原始表格收进折叠栏；文案说人话，专业名词放「模型成绩单 → 名词解释」。
+**加一个前端图表**：数据计算放在 `src/qqqnn/`，图表放在对应页面或 `app/views/common.py`。新页面要在 `app/Home.py` 的 `st.navigation` 里登记。
+页面写法：先给结论（一句话 + 大字卡片），再放图，术语和原始表格收进折叠栏；文案说人话。
 
 **改验证切分**：只改 `configs/base.yaml` 的 `validation`；改动后之前的 experiments.csv 结果不再可比，要在 notes 和 DECISIONS.md 里注明。
 
